@@ -93,5 +93,21 @@ After editing `.env`: `sudo systemctl restart tppd-paxg`. Updates later: `~/depl
 - `data/daily_summary.csv` gets one row per strategy at each IST midnight (also sent to Telegram if set):
   cycles, PnL after fees, depth reached, peak margin, peak capital (margin + open loss), and totals.
 
+### Investor dashboard (read-only)
+`dashboard.py` serves one private page at `https://3-106-111-8.sslip.io/paxg/<PAXG_DASH_TOKEN>`
+(service `tppd-paxg-dash`, port 8097, Caddy `/paxg/*`). It opens `data/paxg.db` read-only and shows the live $8
+strategy: totals (net profit after fees, cycles won/lost, win rate, fees, max steps, peak capital, drawdown,
+return on peak capital), a profit curve, the win/loss sequence, steps per cycle, then day by day → cycle by
+cycle → each fill. Times in IST; refreshes every minute; works on phone and laptop. It never shows the account
+name, keys or order ids. Live cycles that started before `PAXG_DASH_SINCE` and the `PAXG_DASH_EXCLUDE` records
+(the paper leftover `live8:1`) are left out. Paper strategies stay hidden unless `PAXG_DASH_PAPER=true`, and
+then they carry a SIMULATED label.
+
+```bash
+~/deploy-paxg main && ~/deploy-paxg main     # twice the first time: run 1 updates the installer itself
+sudo bash ~/paxg_bot/install_dashboard.sh    # token, service, Caddy route; prints the link
+```
+New link (revokes the old one): edit `PAXG_DASH_TOKEN` in `~/paxg_bot/.env`, then `sudo systemctl restart tppd-paxg-dash`.
+
 **Emergency stop:** `sudo systemctl stop tppd-paxg`, then in the Delta app cancel the PAXGUSD orders and
 close the short. If you only stop the service, the resting orders stay on the exchange.

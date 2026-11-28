@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>__TITLE__</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9; --card: #ffffff; --line: #e5e7eb; --line-soft: #f0f1f3;
+  --text: #191919; --text-2: #5f6368; --text-3: #8a8f98;
+  --accent: #257de0; --accent-soft: rgba(37,125,224,.10);
+  --pos: #008a17; --pos-soft: rgba(0,138,23,.10);
+  --neg: #d93a3b; --neg-soft: rgba(217,58,59,.10);
+  --warn: #b26b00; --warn-soft: rgba(242,166,0,.16);
+  --shadow: 0 1px 2px rgba(16,24,40,.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #111214; --card: #1a1b1e; --line: #2c2e33; --line-soft: #232529;
+    --text: #efefef; --text-2: #a6a9ae; --text-3: #7d8187;
+    --accent: #338ced; --accent-soft: rgba(51,140,237,.16);
+    --pos: #2fbf47; --pos-soft: rgba(47,191,71,.14);
+    --neg: #eb6263; --neg-soft: rgba(235,98,99,.15);
+    --warn: #e0a326; --warn-soft: rgba(224,163,38,.15);
+    --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111214; --card: #1a1b1e; --line: #2c2e33; --line-soft: #232529;
+  --text: #efefef; --text-2: #a6a9ae; --text-3: #7d8187;
+  --accent: #338ced; --accent-soft: rgba(51,140,237,.16);
+  --pos: #2fbf47; --pos-soft: rgba(47,191,71,.14);
+  --neg: #eb6263; --neg-soft: rgba(235,98,99,.15);
+  --warn: #e0a326; --warn-soft: rgba(224,163,38,.15);
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }
+.num { font-variant-numeric: tabular-nums; }
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+h1 { font-size: 22px; font-weight: 650; margin: 0 0 4px; letter-spacing: -.01em; }
+.sub { color: var(--text-2); font-size: 13px; }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; vertical-align: middle; margin-left: 8px; }
+.badge.live { background: var(--pos-soft); color: var(--pos); }
+.badge.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--pos); }
+.badge.sim { background: var(--warn-soft); color: var(--warn); }
+select { font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+nav { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+nav a { padding: 10px 14px; color: var(--text-2); text-decoration: none; font-weight: 550; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav a.on { color: var(--text); border-color: var(--accent); }
+.crumbs { font-size: 13px; color: var(--text-2); margin: -6px 0 14px; }
+.crumbs a { color: var(--accent); text-decoration: none; }
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
+.kpi .k { font-size: 12.5px; color: var(--text-2); margin-bottom: 4px; }
+.kpi .v { font-size: 24px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi .h { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.kpi .h b { font-weight: 600; color: var(--text-2); }
+.tw { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.kpi.hero { grid-column: span 2; }
+.kpi.hero .v { font-size: 34px; }
+.pos { color: var(--pos); } .neg { color: var(--neg); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow); min-width: 0; }
+.card h2 { font-size: 15px; font-weight: 650; margin: 0 0 2px; }
+.card .cap { font-size: 12.5px; color: var(--text-2); margin: 0 0 12px; }
+.two { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+.two > .card { margin-bottom: 0; }
+.open { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: center; border-left: 3px solid var(--accent); }
+.open b { font-weight: 650; }
+.open .t { font-weight: 650; color: var(--accent); width: 100%; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.axis { font-size: 11px; fill: var(--text-3); }
+.tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2; }
+.seq { display: flex; flex-wrap: wrap; gap: 4px; }
+.seq a { width: 26px; height: 26px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; text-decoration: none; }
+.seq a.w { background: var(--pos-soft); color: var(--pos); }
+.seq a.l { background: var(--neg-soft); color: var(--neg); }
+.seq a.o { background: var(--accent-soft); color: var(--accent); }
+.bars .row { display: grid; grid-template-columns: 64px 1fr 44px; align-items: center; gap: 10px; font-size: 13px; margin: 5px 0; }
+.bars .track { height: 14px; background: var(--line-soft); border-radius: 4px; overflow: hidden; }
+.bars .fill { height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+.bars .lbl { color: var(--text-2); }
+.bars .cnt { text-align: right; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; font-weight: 550; color: var(--text-2); font-size: 12.5px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 10px 10px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+th.r, td.r { text-align: right; }
+tr.go { cursor: pointer; }
+tr.go:hover td { background: var(--accent-soft); }
+tr:last-child td { border-bottom: 0; }
+.pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.pill.w { background: var(--pos-soft); color: var(--pos); }
+.pill.l { background: var(--neg-soft); color: var(--neg); }
+.pill.o { background: var(--accent-soft); color: var(--accent); }
+.chev { color: var(--text-3); }
+.empty { color: var(--text-2); padding: 18px 4px; text-align: center; }
+.more { display: inline-block; margin-top: 10px; color: var(--accent); text-decoration: none; font-size: 13.5px; font-weight: 550; }
+footer { color: var(--text-3); font-size: 12px; margin-top: 26px; line-height: 1.6; }
+@media (max-width: 860px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .two { grid-template-columns: 1fr; gap: 0; }
+  .two > .card { margin-bottom: 16px; }
+}
+@media (max-width: 600px) {
+  .wrap { padding-top: 14px; }
+  h1 { font-size: 19px; }
+  .kpi { padding: 12px; }
+  .kpi .v { font-size: 20px; }
+  .kpi.hero .v { font-size: 28px; }
+  .opt { display: none; }
+  th, td { padding-left: 6px; padding-right: 6px; }
+  table { font-size: 13.5px; }
+  nav a { padding: 10px 10px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="title"></h1>
+      <div class="sub" id="sub"></div>
+    </div>
+    <div id="pick"></div>
+  </header>
+  <nav id="nav">
+    <a href="#overview" data-v="overview">Overview</a>
+    <a href="#days" data-v="days">Days</a>
+    <a href="#cycles" data-v="cycles">Cycles</a>
+  </nav>
+  <main id="main"></main>
+  <footer id="foot"></footer>
+</div>
+<script>
+let DATA = __DATA__;
+let STRAT = DATA.default;
+try { const s = localStorage.getItem("paxg_strat"); if (s && DATA.strategies[s]) STRAT = s; } catch (e) {}
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const money = (v, sign = true) => v == null ? "–" : (v < 0 ? "−" : (sign && v > 0 ? "+" : "")) + "$" + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: Math.abs(v) < 1 ? 4 : 2});
+const cls = (v) => v > 0 ? "pos" : (v < 0 ? "neg" : "");
+const num = (v) => v == null ? "–" : Number(v).toLocaleString("en-US");
+const dur = (m) => m < 60 ? Math.round(m) + " min" : (m < 1440 ? (m / 60).toFixed(1) + " h" : (m / 1440).toFixed(1) + " d");
+const S = () => DATA.strategies[STRAT];
+
+function kpi(k, v, h = "", c = "", extra = "") {
+  return `<div class="kpi ${extra}"><div class="k">${k}</div><div class="v num ${c}">${v}</div>${h ? `<div class="h">${h}</div>` : ""}</div>`;
+}
+function result(c) { return c.win ? '<span class="pill w">WIN</span>' : '<span class="pill l">LOSS</span>'; }
+
+function header() {
+  const s = S();
+  $("#title").innerHTML = esc(DATA.title) + (s.simulated ? '<span class="badge sim">SIMULATED</span>' : '<span class="badge live">LIVE</span>');
+  const t = s.totals;
+  $("#sub").textContent = `${s.label.replace(/^(Live|Simulated) · /, "")} · PAXG perpetual · ${t.running_since ? "since " + t.running_since + " IST · " : ""}updated ${s.generated} IST`;
+  const keys = Object.keys(DATA.strategies);
+  $("#pick").innerHTML = keys.length > 1 ? `<select id="sel" aria-label="Strategy">${keys.map((k) => `<option value="${k}" ${k === STRAT ? "selected" : ""}>${esc(DATA.strategies[k].label)}</option>`).join("")}</select>` : "";
+  if (keys.length > 1) $("#sel").onchange = (e) => { STRAT = e.target.value; try { localStorage.setItem("paxg_strat", STRAT); } catch (x) {} route(); };
+  $("#foot").innerHTML = (s.simulated ? "<b>Simulated results:</b> paper trades on live prices, no real orders. " : "") +
+    "Profit is shown after trading fees (0.01% per fill plus 18% GST), in USD. Funding payments are not included. " +
+    "A cycle is one short position built in steps and closed in full at its profit target. " +
+    "Drawdown is the largest fall in cumulative closed profit. Peak capital is the most margin plus open loss the position needed at any moment. " +
+    "All times IST. Past performance does not guarantee future results.";
+}
+
+function openCard(o) {
+  if (!o) return "";
+  return `<div class="card open"><div class="t">Cycle in progress</div>
+    <div>Step <b class="num">${o.steps}</b></div>
+    <div>Size <b class="num">${num(o.short_lots)} lots</b></div>
+    <div>Open P&amp;L <b class="num ${cls(o.unrealized)}">${money(o.unrealized)}</b></div>
+    <div class="sub">since ${esc(o.since)} IST</div></div>`;
+}
+
+function seqHtml(cycles, open) {
+  if (!cycles.length && !open) return '<div class="empty">No completed cycles yet.</div>';
+  return '<div class="seq">' + cycles.map((c) => `<a class="${c.win ? "w" : "l"}" href="#cycle=${c.n}" title="Cycle ${c.n}: ${money(c.net)} · ${c.steps} step${c.steps > 1 ? "s" : ""}">${c.win ? "W" : "L"}</a>`).join("") +
+    (open ? `<a class="o" href="#overview" title="Cycle in progress">•</a>` : "") + "</div>";
+}
+
+function stepsHtml(cycles) {
+  if (!cycles.length) return '<div class="empty">No completed cycles yet.</div>';
+  const m = {}; cycles.forEach((c) => m[c.steps] = (m[c.steps] || 0) + 1);
+  const keys = Object.keys(m).map(Number).sort((a, b) => a - b);
+  const max = Math.max(...Object.values(m));
+  return '<div class="bars">' + keys.map((k) => `<div class="row"><span class="lbl">${k} step${k > 1 ? "s" : ""}</span><div class="track"><div class="fill" style="width:${(100 * m[k] / max).toFixed(1)}%"></div></div><span class="cnt num">${m[k]}</span></div>`).join("") + "</div>";
+}
+
+function chart(el, cycles) {
+  if (!cycles.length) { el.innerHTML = '<div class="empty">The profit curve appears after the first completed cycle.</div>'; return; }
+  const W = Math.max(280, Math.round(el.clientWidth)), H = W < 600 ? 200 : 260, L = 50, R = 10, T = 12, B = 26;
+  const pts = [{n: 0, cum: 0, label: "Start"}].concat(cycles.map((c) => ({n: c.n, cum: c.cum, label: `Cycle ${c.n} · ${c.end}`, net: c.net})));
+  let lo = Math.min(0, ...pts.map((p) => p.cum)), hi = Math.max(0, ...pts.map((p) => p.cum));
+  if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+  const pad = (hi - lo) * 0.08; hi += pad; lo -= (lo < 0 ? pad : 0);
+  const x = (i) => L + (W - L - R) * (pts.length === 1 ? 0 : i / (pts.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const ticks = []; const step = niceStep((hi - lo) / 4);
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+  const path = pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(p.cum).toFixed(1)).join("");
+  const area = path + `L${x(pts.length - 1).toFixed(1)},${y(lo).toFixed(1)}L${x(0).toFixed(1)},${y(lo).toFixed(1)}Z`;
+  const xt = [0, Math.floor((pts.length - 1) / 2), pts.length - 1].filter((v, i, a) => a.indexOf(v) === i);
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Cumulative net profit by cycle">
+    <defs><linearGradient id="g" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".18"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+    ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line-soft)" ${Math.abs(v) < 1e-9 ? 'stroke="var(--line)"' : ""}/><text class="axis num" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${"$" + (v < 0 ? "−" : "") + Math.abs(+v.toPrecision(6)).toLocaleString("en-US", {maximumFractionDigits: 4})}</text>`).join("")}
+    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>
+    ${xt.map((i) => `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle")}">${i === 0 ? "Start" : "Cycle " + pts[i].n}</text>`).join("")}
+    <path d="${area}" fill="url(#g)"/>
+    <path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <line id="cx" y1="${T}" y2="${H - B}" stroke="var(--text-3)" stroke-dasharray="3 3" style="display:none"/>
+    <circle id="cd" r="5" fill="var(--accent)" stroke="var(--card)" stroke-width="2" style="display:none"/>
+    <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hit"/>
+  </svg><div class="tip" id="tip"></div>`;
+  const svg = el.querySelector("svg"), tip = el.querySelector("#tip"), cx = el.querySelector("#cx"), cd = el.querySelector("#cd"), hit = el.querySelector("#hit");
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(); const px = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left) * W / r.width;
+    let i = Math.round((px - L) / ((W - L - R) / Math.max(1, pts.length - 1))); i = Math.max(0, Math.min(pts.length - 1, i));
+    const p = pts[i];
+    cx.setAttribute("x1", x(i)); cx.setAttribute("x2", x(i)); cd.setAttribute("cx", x(i)); cd.setAttribute("cy", y(p.cum));
+    cx.style.display = cd.style.display = ""; tip.style.display = "block";
+    tip.innerHTML = `<div class="sub">${esc(p.label)}</div><div class="num">Total <b class="${cls(p.cum)}">${money(p.cum)}</b>${p.net != null ? ` · this cycle <span class="${cls(p.net)}">${money(p.net)}</span>` : ""}</div>`;
+    const tx = x(i) * r.width / W, tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(r.width - tw, tx - tw / 2)) + "px"; tip.style.top = Math.max(0, y(p.cum) * r.height / H - 62) + "px";
+  };
+  const leave = () => { tip.style.display = "none"; cx.style.display = cd.style.display = "none"; };
+  hit.addEventListener("mousemove", move); hit.addEventListener("touchstart", move, {passive: true}); hit.addEventListener("touchmove", move, {passive: true});
+  hit.addEventListener("mouseleave", leave); hit.addEventListener("touchend", () => setTimeout(leave, 1500));
+  hit.addEventListener("click", (ev) => { move(ev); });
+}
+function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw || 1))); const f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
+
+function daysTable(days, limit) {
+  if (!days.length) return '<div class="empty">No trading days yet.</div>';
+  const rows = (limit ? days.slice(0, limit) : days).map((d) => `<tr class="go" data-href="#day=${d.day}">
+    <td>${esc(d.label.slice(0, 10))}${d.open ? ' <span class="pill o">OPEN</span>' : ""}</td><td class="r num">${d.cycles}</td>
+    <td class="r num opt">${d.wins} / ${d.losses}</td><td class="r num">${d.max_steps || "–"}</td>
+    <td class="r num opt">${money(d.fees, false)}</td><td class="r num ${cls(d.net)}">${money(d.net)}</td>
+    <td class="r num opt ${cls(d.cum)}">${money(d.cum)}</td><td class="r chev">›</td></tr>`).join("");
+  return `<div class="tw"><table><thead><tr><th>Day</th><th class="r">Cycles</th><th class="r opt">Won / lost</th><th class="r">Max step</th><th class="r opt">Fees</th><th class="r">Net P&amp;L</th><th class="r opt">Running total</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function cyclesTable(cycles, showDay = true) {
+  if (!cycles.length) return '<div class="empty">No completed cycles yet.</div>';
+  const rows = cycles.slice().reverse().map((c) => `<tr class="go" data-href="#cycle=${c.n}">
+    <td class="num">${c.n}</td><td>${esc(showDay ? c.end : c.end.split(", ")[1])}</td><td class="r opt num">${dur(c.minutes)}</td>
+    <td class="r num">${c.steps}</td><td class="r num opt">${num(c.peak_lots)}</td><td class="r num opt">${money(c.fees, false)}</td>
+    <td class="r num ${cls(c.net)}">${money(c.net)}</td><td class="r">${result(c)}</td><td class="r chev">›</td></tr>`).join("");
+  return `<div class="tw"><table><thead><tr><th>#</th><th>Closed${showDay ? "" : " (IST)"}</th><th class="r opt">Duration</th><th class="r">Steps</th><th class="r opt">Peak lots</th><th class="r opt">Fees</th><th class="r">Net P&amp;L</th><th class="r">Result</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function fillsTable(f) {
+  if (!f.length) return '<div class="empty">No fills recorded.</div>';
+  return `<div class="tw"><table><thead><tr><th>Time (IST)</th><th>Action</th><th class="r">Step</th><th class="r">Lots</th><th class="r">Price</th><th class="r opt">Fee</th></tr></thead><tbody>` +
+    f.map((x) => `<tr><td>${esc(x.time)}</td><td>${esc(x.kind)}</td><td class="r num">${x.step}</td><td class="r num">${num(x.lots)}</td><td class="r num">$${x.price.toFixed(2)}</td><td class="r num opt">${money(x.fee, false)}</td></tr>`).join("") + "</tbody></table></div>";
+}
+
+function overview() {
+  const s = S(), t = s.totals;
+  return `<div class="grid">
+      ${kpi("Net profit (after fees)", money(t.net), t.cycles ? `${money(t.gross)} before fees · <b>${money(t.fees, false)} trading fees</b>` : "No completed cycles yet", cls(t.net), "hero")}
+      ${kpi("Completed cycles", num(t.cycles), t.cycles ? `${t.wins} won · ${t.losses} lost` : "")}
+      ${kpi("Win rate", t.win_rate == null ? "–" : t.win_rate + "%", t.streak ? "Current run: " + t.streak : "")}
+      ${kpi("Max steps reached", t.max_steps || "–", "Deepest ladder step")}
+      ${kpi("Peak capital used", money(t.peak_capital, false), "Margin + open loss")}
+      ${kpi("Max drawdown", money(t.max_drawdown), "On closed profit", cls(t.max_drawdown))}
+      ${kpi("Return on peak capital", t.return_pct == null ? "–" : t.return_pct + "%", t.days ? `${t.days} trading day${t.days > 1 ? "s" : ""}` : "", cls(t.return_pct))}
+    </div>
+    ${openCard(s.open)}
+    <div class="card"><h2>Profit curve</h2><p class="cap">Cumulative net profit after fees, one point per completed cycle. Hover or tap for detail.</p><div class="chart" id="chart"></div></div>
+    <div class="two">
+      <div class="card"><h2>Win / loss sequence</h2><p class="cap">Every completed cycle in order, oldest first. Tap one to open it.</p>${seqHtml(s.cycles, s.open)}</div>
+      <div class="card"><h2>Steps per cycle</h2><p class="cap">How deep each cycle went before closing at its target.</p>${stepsHtml(s.cycles)}</div>
+    </div>
+    <div class="card" style="margin-top:16px"><h2>Recent days</h2><p class="cap">Tap a day to see its cycles.</p>${daysTable(s.days, 7)}${s.days.length > 7 ? '<a class="more" href="#days">All days ›</a>' : ""}</div>`;
+}
+
+function dayView(day) {
+  const s = S(), d = s.days.find((x) => x.day === day);
+  if (!d) return '<div class="empty">Day not found.</div>';
+  const cs = s.cycles.filter((c) => c.day === day);
+  const best = cs.length ? Math.max(...cs.map((c) => c.net)) : null;
+  return `<div class="crumbs"><a href="#overview">Overview</a> › <a href="#days">Days</a> › ${esc(d.label)}</div>
+    <div class="grid">
+      ${kpi("Net profit", money(d.net), "After trading fees", cls(d.net), "hero")}
+      ${kpi("Cycles", d.cycles, `${d.wins} won · ${d.losses} lost`)}
+      ${kpi("Max steps", d.max_steps || "–")}
+      ${kpi("Trading fees", money(d.fees, false), "Included in net profit")}
+      ${kpi("Peak capital used", money(d.peak_capital, false))}
+      ${kpi("Best cycle", money(best), "", cls(best))}
+      ${kpi("Running total", money(d.cum), "Since start", cls(d.cum))}
+    </div>
+    ${d.open ? openCard(s.open) : ""}
+    <div class="card"><h2>Cycles closed this day</h2><p class="cap">Tap a cycle to see each fill.</p>${cyclesTable(cs, false)}</div>`;
+}
+
+function cycleView(n) {
+  const s = S(), c = s.cycles.find((x) => x.n === n);
+  if (!c) return '<div class="empty">Cycle not found.</div>';
+  const d = s.days.find((x) => x.day === c.day);
+  return `<div class="crumbs"><a href="#overview">Overview</a> › <a href="#day=${c.day}">${esc(d ? d.label : c.day)}</a> › Cycle ${c.n}</div>
+    <div class="grid">
+      ${kpi(`Cycle ${c.n} net profit`, money(c.net), `${money(c.gross)} gross · ${money(c.fees, false)} fees`, cls(c.net), "hero")}
+      ${kpi("Result", c.win ? "Win" : "Loss", "", c.win ? "pos" : "neg")}
+      ${kpi("Trading fees", money(c.fees, false), `${c.fills.length} fills`)}
+      ${kpi("Steps reached", c.steps, `Peak size ${num(c.peak_lots)} lot${c.peak_lots === 1 ? "" : "s"}`)}
+      ${kpi("Duration", dur(c.minutes), `${esc(c.start)} → ${esc(c.end.split(", ")[1])}`)}
+      ${kpi("Peak capital used", money(c.peak_capital, false), `Peak margin ${money(c.peak_margin, false)}`)}
+      ${kpi("Running total after", money(c.cum), c.drawdown < 0 ? `${money(c.drawdown)} below peak` : "At a new high", cls(c.cum))}
+    </div>
+    <div class="card"><h2>Fills</h2><p class="cap">Every order fill in this cycle. 1 lot = 0.001 PAXG.</p>${fillsTable(c.fills)}</div>`;
+}
+
+function route() {
+  header();
+  const h = location.hash.slice(1) || "overview";
+  let v = "overview", html;
+  if (h.startsWith("day=")) { v = "days"; html = dayView(h.slice(4)); }
+  else if (h.startsWith("cycle=")) { v = "cycles"; html = cycleView(Number(h.slice(6))); }
+  else if (h === "days") { v = "days"; html = `<div class="card"><h2>Day by day</h2><p class="cap">IST days, newest first. A cycle counts on the day it closed. Tap a day for its cycles.</p>${daysTable(S().days)}</div>`; }
+  else if (h === "cycles") { v = "cycles"; html = `<div class="card"><h2>Cycle by cycle</h2><p class="cap">Every completed cycle, newest first. Tap one for its fills.</p>${cyclesTable(S().cycles)}</div>`; }
+  else { html = overview(); }
+  $("#main").innerHTML = html;
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.v === v));
+  document.querySelectorAll("tr.go").forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
+  const ch = $("#chart"); if (ch) chart(ch, S().cycles);
+}
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { const ch = $("#chart"); if (ch) chart(ch, S().cycles); }, 150); });
+window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
+route();
+
+setInterval(async () => {
+  try {
+    const r = await fetch(location.pathname.replace(/\/$/, "") + "/data.json", {cache: "no-store"});
+    if (r.ok) { DATA = await r.json(); if (!DATA.strategies[STRAT]) STRAT = DATA.default; route(); }
+  } catch (e) {}
+}, 60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+[Unit]
+Description=TPPD PAXG investor dashboard (read-only)
+After=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/paxg_bot
+ExecStart=/home/ubuntu/paxg_bot/.venv/bin/python dashboard.py serve
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
