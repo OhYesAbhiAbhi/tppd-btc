@@ -20,7 +20,7 @@ SHA=$(git rev-parse --short=10 "origin/$REF" 2>/dev/null || git rev-parse --shor
 
 T=$(mktemp -d); git archive "$SHA" paxg | tar -x -C "$T" || fail "version $REF has no paxg/ folder"
 CHANGED=""
-for f in "$T"/paxg/*.py "$T"/paxg/requirements.txt; do
+for f in "$T"/paxg/*.py "$T"/paxg/*.html "$T"/paxg/requirements.txt "$T"/paxg/deploy/tppd-paxg-dash.service "$T"/paxg/deploy/install_dashboard.sh; do
     n=$(basename "$f"); cmp -s "$f" "$BOT/$n" || CHANGED="$CHANGED $n"
 done
 if [ "$ARG" = "--check" ]; then
@@ -38,16 +38,22 @@ NT=$(grep -oE 'Ran [0-9]+ tests' "$T/tests.log" | awk '{print $2}')
 
 B="$HOME/paxg_releases/before-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B"
 for n in $CHANGED; do [ -f "$BOT/$n" ] && cp -p "$BOT/$n" "$B/"; done
-for n in $CHANGED; do cp "$T/paxg/$n" "$BOT/$n.new" && mv "$BOT/$n.new" "$BOT/$n"; done
+for n in $CHANGED; do src="$T/paxg/$n"; [ -f "$src" ] || src="$T/paxg/deploy/$n"; cp -p "$src" "$BOT/$n.new" && mv "$BOT/$n.new" "$BOT/$n"; done
 [ -f "$BOT/.env" ] || { cp "$T/paxg/.env.example" "$BOT/.env"; chmod 600 "$BOT/.env"; echo "  created $BOT/.env from the example: fill in your keys"; }
 cp "$T/paxg/deploy/deploy_paxg.sh" "$HOME/deploy-paxg.new" && chmod +x "$HOME/deploy-paxg.new" && mv "$HOME/deploy-paxg.new" "$HOME/deploy-paxg"
 echo "$SHA $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M IST')" > "$BOT/RELEASE"
 
-if systemctl list-unit-files tppd-paxg.service > /dev/null 2>&1 && [ "$(systemctl is-enabled tppd-paxg 2>/dev/null)" = "enabled" ]; then
+BOTCHANGE=""; for n in $CHANGED; do case "$n" in dashboard.py|dashboard.html|tppd-paxg-dash.service|install_dashboard.sh|test_paxg.py) ;; *) BOTCHANGE=1 ;; esac; done
+if [ -z "$BOTCHANGE" ]; then
+    echo "PAXG-DEPLOY-OK $SHA. Tests: $NT passed. Only dashboard files changed: tppd-paxg not restarted ($(systemctl is-active tppd-paxg 2>/dev/null))"
+elif systemctl list-unit-files tppd-paxg.service > /dev/null 2>&1 && [ "$(systemctl is-enabled tppd-paxg 2>/dev/null)" = "enabled" ]; then
     sudo systemctl restart tppd-paxg && sleep 3
     echo "PAXG-DEPLOY-OK $SHA. Tests: $NT passed. tppd-paxg: $(systemctl is-active tppd-paxg)"
 else
     echo "PAXG-DEPLOY-OK $SHA. Tests: $NT passed. Service not installed yet:"
     echo "  sudo cp $T/paxg/deploy/tppd-paxg.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now tppd-paxg"
+fi
+if [ "$(systemctl is-enabled tppd-paxg-dash 2>/dev/null)" = "enabled" ]; then
+    sudo systemctl restart tppd-paxg-dash && echo "  dashboard (tppd-paxg-dash): $(systemctl is-active tppd-paxg-dash)"
 fi
 echo "  files:$CHANGED   backup: $B"

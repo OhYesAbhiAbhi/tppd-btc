@@ -443,3 +443,111 @@ class ModeSwitch(unittest.TestCase):
             bot2 = paxg_bot.Bot(Cfg, client=m, now=clock)
             self.assertEqual(bot2.engines[0].s["phase"], "idle")      # dropped, starts fresh
             self.assertEqual(bot2.engines[1].s["phase"], "active")    # paper7 keeps its cycle
+
+
+class Dashboard(unittest.TestCase):
+    """The investor page: reads the DB read-only, hides paper leftovers and anything identifying."""
+
+    def _settings(self, d, **kw):
+        import dashboard
+        os.environ.update({"PAXG_DASH_TOKEN": "t" * 24, "PAXG_DASH_SINCE": "2026-11-28 21:55",
+                           "PAXG_DASH_EXCLUDE": "live8:1", "PAXG_DASH_PAPER": "false"})
+        os.environ.update(kw)
+        st = dashboard.Settings()
+        st.data = Path(d)
+        return dashboard, st
+
+    def _db(self, d):
+        s = Store(Path(d) / "paxg.db")
+        live = dashboard_ts("2026-11-28 22:00")
+        # paper leftover cycle 1 (started before go-live) and an explicitly excluded record
+        s.trade("live8", 1, 0, "sell", 1, 3600.0, 0.0004, "sim-1", "add", live - 7200)
+        s.cycle("live8", 1, live - 7200, live + 5, 0, 1, 3.64, 0.01, 0.04, 0.04, "closed outside the bot")
+        # real cycles: a win at step 1, a loss at step 3, a win at step 2 on the next day
+        s.trade("live8", 2, 0, "sell", 1, 3642.10, 0.0004, "ORDER-SECRET-1", "add", live + 60)
+        s.trade("live8", 2, 0, "buy", 1, 3634.10, 0.0004, "ORDER-SECRET-2", "target", live + 600)
+        s.cycle("live8", 2, live + 60, live + 600, 0, 1, 0.0072, 0.0008, 0.04, 0.04, "target")
+        s.cycle("live8", 3, live + 700, live + 4000, 2, 11, -0.20, 0.09, 0.40, 0.55, "target")
+        s.cycle("live8", 4, live + 90000, live + 91000, 1, 4, 0.05, 0.03, 0.15, 0.17, "target")
+        s.cycle("paper7", 9, live + 100, live + 200, 0, 1, 0.006, 0.0008, 0.04, 0.04, "target")
+        s.db.close()
+
+    def test_totals_days_cycles_and_exclusions(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._db(d)
+            dashboard, st = self._settings(d)
+            out = dashboard.payload(st)
+            self.assertEqual(list(out["strategies"]), ["live8"])          # paper hidden by default
+            s = out["strategies"]["live8"]
+            self.assertFalse(s["simulated"])
+            self.assertEqual([c["cycle"] for c in s["cycles"]], [2, 3, 4])   # bogus cycle 1 gone
+            t = s["totals"]
+            self.assertEqual((t["cycles"], t["wins"], t["losses"]), (3, 2, 1))
+            self.assertEqual(t["max_steps"], 3)
+            self.assertAlmostEqual(t["net"], 0.0072 - 0.20 + 0.05)
+            self.assertAlmostEqual(t["fees"], 0.0008 + 0.09 + 0.03)
+            self.assertAlmostEqual(t["max_drawdown"], -0.2)
+            self.assertEqual(t["peak_capital"], 0.55)
+            self.assertEqual(t["streak"], "1 win")
+            self.assertEqual([x["day"] for x in s["days"]], ["2026-11-29", "2026-11-28"])
+            self.assertEqual(s["days"][1]["cycles"], 2)
+            self.assertEqual(s["cycles"][0]["start"], "28 Nov 2026, 22:01")          # IST
+            self.assertEqual(len(s["cycles"][0]["fills"]), 2)
+            self.assertEqual(s["cycles"][0]["fills"][1]["kind"], "Buy (target)")
+
+    def test_page_has_no_identifying_data_and_needs_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._db(d)
+            dashboard, st = self._settings(d, ACCOUNT_LABEL="Mihir")
+            html = dashboard.render(st)
+            for secret in ("ORDER-SECRET", "Mihir", "sim-1", "API"):
+                self.assertNotIn(secret, html)
+            st.token = "t" * 24
+            dashboard.Handler.st = st
+            codes = []
+
+            class H(dashboard.Handler):
+                def __init__(self, path):
+                    self.path = path
+
+                def _send(self, code, body, ctype=""):
+                    codes.append((code, body))
+            for p in ("/paxg/" + "t" * 24, "/paxg/" + "t" * 24 + "/data.json", "/paxg/wrong", "/paxg/", "/"):
+                H(p).do_GET()
+            self.assertEqual([c for c, _ in codes], [200, 200, 404, 404, 404])
+            self.assertIn('"live8"', codes[1][1])
+
+    def test_paper_toggle_labels_simulated_and_open_cycle(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._db(d)
+            eng = {"phase": "active", "cycle": 5, "step": 1, "lots": 4, "cost": 4 * 3650.0, "cash": 4 * 3.65,
+                   "fees": 0.003, "last_price": 3655.0, "cycle_start": dashboard_ts("2026-11-30 10:00"),
+                   "peak_capital": 0.2}
+            (Path(d) / "state_live8.json").write_text(json.dumps({"engine": eng, "mode": "live"}))
+            dashboard, st = self._settings(d, PAXG_DASH_PAPER="true")
+            out = dashboard.payload(st)
+            self.assertEqual(list(out["strategies"]), ["live8", "paper7", "widen8"])
+            self.assertTrue(out["strategies"]["paper7"]["simulated"])
+            self.assertIn("Simulated", out["strategies"]["paper7"]["label"])
+            o = out["strategies"]["live8"]["open"]
+            self.assertEqual((o["steps"], o["short_lots"]), (2, 4))
+            self.assertAlmostEqual(o["unrealized"], round(14.6 - 4 * 0.001 * 3655.0 - 0.003, 4))
+            # a paper-mode state file is never shown as a live open cycle
+            (Path(d) / "state_live8.json").write_text(json.dumps({"engine": eng, "mode": "paper"}))
+            self.assertIsNone(dashboard.build(st, "live8")["open"])
+
+    def test_empty_database(self):
+        with tempfile.TemporaryDirectory() as d:
+            dashboard, st = self._settings(d)
+            s = dashboard.payload(st)["strategies"]["live8"]
+            self.assertEqual((s["cycles"], s["totals"]["cycles"]), ([], 0))
+            self.assertIn("<title>", dashboard.render(st))
+
+    def tearDown(self):
+        for k in ("PAXG_DASH_TOKEN", "PAXG_DASH_SINCE", "PAXG_DASH_EXCLUDE", "PAXG_DASH_PAPER", "ACCOUNT_LABEL"):
+            os.environ.pop(k, None)
+
+
+def dashboard_ts(s):
+    import dashboard
+    return dashboard.parse_ist(s)
