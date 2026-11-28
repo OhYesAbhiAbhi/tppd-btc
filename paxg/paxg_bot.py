@@ -83,6 +83,10 @@ class Bot:
         self.engines = []
         for p, live in strategy_params(cfg):
             saved = self._load(p.name)
+            mode = "live" if live else "paper"
+            if saved.get("mode", mode) != mode:           # LIVE_MODE changed: a paper cycle is not a real one
+                log.info(f"{p.name}: mode changed to {mode}; starting fresh (old {saved.get('mode')} state dropped)")
+                saved = {}
             if live:
                 ex = LiveExchange(self.c, cfg.SYMBOL)
             else:
@@ -102,7 +106,7 @@ class Bot:
 
     def save(self):
         for e in self.engines:
-            d = {"engine": e.s}
+            d = {"engine": e.s, "mode": "live" if e.ex.live else "paper"}
             if not e.ex.live:
                 e.ex.prune()
                 d["sim"] = e.ex.dump()
