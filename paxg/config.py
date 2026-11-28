@@ -43,7 +43,7 @@ class Config:
     LOT_SIZE = _get("LOT_SIZE", 0.001, float)             # PAXG per contract (Delta: 0.001)
 
     # --- the LIVE strategy ($8 fixed step) -----------------------------------
-    LIVE_MODE = _get("LIVE_MODE", "paper")                # live = real orders | paper = simulated | off
+    LIVE_MODE = _get("LIVE_MODE", "live")                 # live = real orders | paper = simulated | off
     LIVE_STEP = _get("LIVE_STEP", 8.0, float)             # sell this far above the last sell fill
     LIVE_TARGET = _get("LIVE_TARGET", 8.0, float)         # buy everything back this far below it
     LEVERAGE = _get("LEVERAGE", 100, int)

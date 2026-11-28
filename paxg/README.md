@@ -5,7 +5,7 @@ and a daily summary (IST day) compares them.
 
 | Name | What it does | Orders |
 |---|---|---|
-| `live8` | **$8 fixed step.** Short 1 lot at market. Limit buy (whole short) $8 below and limit sell (next step) $8 above the **most recent sell fill**. | Real when `LIVE_MODE=live` |
+| `live8` | **$8 fixed step.** Short 1 lot at market. Limit buy (whole short) $8 below and limit sell (next step) $8 above the **most recent sell fill**. | Real (Mihir's account) |
 | `paper7` | Same, with a $7 step. | Never (simulated) |
 | `widen8` | First step $8, each next step 15% wider ($8, $9.20, $10.58 …). Buy target = **average short price − $6**, re-placed after every sell fill. | Never (simulated) |
 
@@ -64,7 +64,7 @@ Runs from its own folder `~/paxg_bot` with its own venv, `.env` and service `tpp
 # once, after this is merged (browser SSH):
 cd ~/tppd-repo && git fetch -q origin && git show origin/main:paxg/deploy/deploy_paxg.sh > ~/deploy-paxg && chmod +x ~/deploy-paxg
 ~/deploy-paxg main               # makes ~/paxg_bot, venv, runs the tests, creates .env from the example
-nano ~/paxg_bot/.env             # paste MIHIR's key + secret; start with LIVE_MODE=paper
+nano ~/paxg_bot/.env             # paste MIHIR's key + secret (LIVE_MODE=live trades real money)
 cd ~/paxg_bot && .venv/bin/python paxg_bot.py --status      # price, HA filter, each strategy. Never trades.
 sudo cp ~/tppd-repo/paxg/deploy/tppd-paxg.service /etc/systemd/system/   # or the path deploy-paxg printed
 sudo systemctl daemon-reload && sudo systemctl enable --now tppd-paxg
@@ -79,11 +79,11 @@ The paper strategies only read public prices, so they need no account. Mihir's a
 the ladder, and no manual PAXGUSD trades on it while the bot runs.
 A testnet key from `demo.delta.exchange` works only with `DELTA_ENV=testnet` (PAXGUSD is listed there too).
 
-### Going live, in three stages
-1. `LIVE_MODE=paper`, `DELTA_ENV=prod` — all three on paper with real prices. A day or two is enough to
-   see cycles open, step and close in the log.
-2. `LIVE_MODE=live`, `DELTA_ENV=testnet` with a demo key — real orders on the demo account.
-3. `LIVE_MODE=live`, `DELTA_ENV=prod` with Mihir's real key. The paper strategies keep running alongside.
+### Modes
+`LIVE_MODE=live` (default) trades live8 with real orders on Mihir's account; the $7 and widening
+strategies always stay on paper. `LIVE_MODE=paper` simulates live8 too; `DELTA_ENV=testnet` needs a demo key.
+Switching `LIVE_MODE` drops the old mode's open cycle for live8 on restart, so a paper cycle is never
+treated as a real one.
 
 After editing `.env`: `sudo systemctl restart tppd-paxg`. Updates later: `~/deploy-paxg main`.
 

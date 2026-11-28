@@ -421,3 +421,25 @@ class Defaults(unittest.TestCase):
         self.assertFalse(Config.HA_FILTER)
         import paxg_bot
         self.assertTrue(all(not p.use_filter for p, _ in paxg_bot.strategy_params(Config)))
+
+
+class ModeSwitch(unittest.TestCase):
+    def test_live_mode_is_default_and_other_mode_cycle_is_dropped(self):
+        self.assertEqual(Config.LIVE_MODE, "live")
+        import paxg_bot
+
+        class Cfg(Config):
+            pass
+        with tempfile.TemporaryDirectory() as d:
+            Cfg.DATA_DIR, Cfg.LIVE_MODE = d, "paper"
+            m, clock = FakeMarket(), Clock()
+            bot = paxg_bot.Bot(Cfg, client=m, now=clock)
+            bot.step()
+            self.assertEqual(bot.engines[0].s["phase"], "active")
+            st = json.loads((Path(d) / "state_live8.json").read_text())
+            self.assertEqual(st["mode"], "paper")
+            st["mode"] = "live"                       # pretend it was saved by the other mode
+            (Path(d) / "state_live8.json").write_text(json.dumps(st))
+            bot2 = paxg_bot.Bot(Cfg, client=m, now=clock)
+            self.assertEqual(bot2.engines[0].s["phase"], "idle")      # dropped, starts fresh
+            self.assertEqual(bot2.engines[1].s["phase"], "active")    # paper7 keeps its cycle
