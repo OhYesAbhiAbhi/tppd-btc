@@ -16,10 +16,10 @@ At the last step only the buy rests. **No stop loss, no time exit, loops forever
 **Sell fills** → cancel the buy, step up, new pair from that sell's fill price.
 **Buy fills** → cancel the sell, cycle done, start again (subject to the filter below).
 
-### Entry filter (default ON)
-A new cycle starts only when the last **completed 15-minute Heikin Ashi candle is not bullish**
-(HA close ≤ HA open). In the 6-year backtest this doubled profit on $8 and avoided the April 2024 spike.
-It never touches a cycle that is already open. Turn it off with `HA_FILTER=false`.
+### Entry filter (optional, OFF by default)
+With `HA_FILTER=true`, a new cycle starts only when the last **completed 15-minute Heikin Ashi candle is not
+bullish** (HA close ≤ HA open). In the 6-year backtest this doubled profit on $8 and avoided the April 2024
+spike. It never touches a cycle that is already open. Default is off: a new cycle starts right after each target.
 
 ### Partial fills
 - **Sell partly filled:** the filled lots count at once; the order keeps resting. The step only moves up
@@ -64,21 +64,26 @@ Runs from its own folder `~/paxg_bot` with its own venv, `.env` and service `tpp
 # once, after this is merged (browser SSH):
 cd ~/tppd-repo && git fetch -q origin && git show origin/main:paxg/deploy/deploy_paxg.sh > ~/deploy-paxg && chmod +x ~/deploy-paxg
 ~/deploy-paxg main               # makes ~/paxg_bot, venv, runs the tests, creates .env from the example
-nano ~/paxg_bot/.env             # paste key + secret; start with LIVE_MODE=paper
+nano ~/paxg_bot/.env             # paste MIHIR's key + secret; start with LIVE_MODE=paper
 cd ~/paxg_bot && .venv/bin/python paxg_bot.py --status      # price, HA filter, each strategy. Never trades.
 sudo cp ~/tppd-repo/paxg/deploy/tppd-paxg.service /etc/systemd/system/   # or the path deploy-paxg printed
 sudo systemctl daemon-reload && sudo systemctl enable --now tppd-paxg
 journalctl -u tppd-paxg -f       # live log;  also ~/paxg_bot/data/paxg.log
 ```
 
-**API key:** a new Delta key with *Read* + *Trading*, whitelisted for the Lightsail static IP (3.106.111.8).
+**Which account:** live8 trades on **Mihir's Delta Exchange India account**. In Mihir's account, create an API
+key with *Read* + *Trading*, whitelisted for the Lightsail static IP (3.106.111.8), and paste it into
+`~/paxg_bot/.env` on the server (`DELTA_API_KEY`, `DELTA_API_SECRET`, `ACCOUNT_LABEL=Mihir`). Nowhere else:
+not in git, chat or Telegram. The bot never prints the key. The BTC bots keep their own key in `~/btc_bot/.env`.
+The paper strategies only read public prices, so they need no account. Mihir's account needs USD margin for
+the ladder, and no manual PAXGUSD trades on it while the bot runs.
 A testnet key from `demo.delta.exchange` works only with `DELTA_ENV=testnet` (PAXGUSD is listed there too).
 
 ### Going live, in three stages
 1. `LIVE_MODE=paper`, `DELTA_ENV=prod` — all three on paper with real prices. A day or two is enough to
    see cycles open, step and close in the log.
 2. `LIVE_MODE=live`, `DELTA_ENV=testnet` with a demo key — real orders on the demo account.
-3. `LIVE_MODE=live`, `DELTA_ENV=prod` with the real key. The paper strategies keep running alongside.
+3. `LIVE_MODE=live`, `DELTA_ENV=prod` with Mihir's real key. The paper strategies keep running alongside.
 
 After editing `.env`: `sudo systemctl restart tppd-paxg`. Updates later: `~/deploy-paxg main`.
 

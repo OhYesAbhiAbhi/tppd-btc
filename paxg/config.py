@@ -37,6 +37,7 @@ class Config:
     # --- account / exchange --------------------------------------------------
     API_KEY = _get("DELTA_API_KEY", "")
     API_SECRET = _get("DELTA_API_SECRET", "")
+    ACCOUNT_LABEL = _get("ACCOUNT_LABEL", "")             # whose Delta account the key belongs to (shown in logs)
     DELTA_ENV = _get("DELTA_ENV", "testnet")              # testnet | prod
     SYMBOL = _get("SYMBOL", "PAXGUSD")
     LOT_SIZE = _get("LOT_SIZE", 0.001, float)             # PAXG per contract (Delta: 0.001)
@@ -49,9 +50,9 @@ class Config:
     LADDER = [int(x) for x in _get("LADDER", DEFAULT_LADDER).split(",")]
     LADDER_MULT = _get("LADDER_MULT", 1, int)             # 2 = every step doubled
 
-    # --- entry filter: start a new cycle only if the last completed 15m Heikin Ashi candle
-    #     is NOT bullish (backtest: avoided the Apr-2024 spike). Applies to all three strategies.
-    HA_FILTER = _get("HA_FILTER", True, bool)
+    # --- optional entry filter (OFF by default): start a new cycle only if the last completed 15m
+    #     Heikin Ashi candle is NOT bullish (backtest: avoided the Apr-2024 spike). Applies to all three.
+    HA_FILTER = _get("HA_FILTER", False, bool)
     HA_RESOLUTION = _get("HA_RESOLUTION", "15m")
 
     # --- shadow paper strategies (simulated fills on live prices, never send orders) ----

@@ -414,3 +414,10 @@ class BotLoop(unittest.TestCase):
             self.assertEqual([e.s["cycle"] for e in bot2.engines], [2, 2, 2])
             self.assertEqual(bot2.store.db.execute("SELECT COUNT(*) FROM cycles").fetchone()[0], 3)
             self.assertTrue((Path(d) / "daily_summary.csv").exists())
+
+
+class Defaults(unittest.TestCase):
+    def test_heikin_ashi_filter_is_off_by_default(self):
+        self.assertFalse(Config.HA_FILTER)
+        import paxg_bot
+        self.assertTrue(all(not p.use_filter for p, _ in paxg_bot.strategy_params(Config)))

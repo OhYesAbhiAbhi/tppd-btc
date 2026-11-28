@@ -144,7 +144,8 @@ class Bot:
             if e.ex.live:
                 e.ex.set_leverage(self.cfg.LEVERAGE)
         signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
-        self.notify(f"started: env={self.cfg.DELTA_ENV} live8={self.cfg.LIVE_MODE} step=${self.cfg.LIVE_STEP} "
+        acct = f" account={self.cfg.ACCOUNT_LABEL}" if self.cfg.ACCOUNT_LABEL else ""
+        self.notify(f"started: env={self.cfg.DELTA_ENV}{acct} live8={self.cfg.LIVE_MODE} step=${self.cfg.LIVE_STEP} "
                     f"lev={self.cfg.LEVERAGE}x HA filter={'on' if self.cfg.HA_FILTER else 'off'} "
                     f"strategies={[e.p.name for e in self.engines]}")
         while not stop["flag"]:
@@ -177,7 +178,9 @@ def main():
     bot = Bot(cfg)
     if "--status" in sys.argv:
         price = bot.price()
-        print(f"PAXGUSD {price}  ({datetime.now(IST):%d %b %H:%M IST})  HA entry allowed: {bot.ha.allows_entry()}")
+        print(f"PAXGUSD {price}  ({datetime.now(IST):%d %b %H:%M IST})  account: {cfg.ACCOUNT_LABEL or '-'} "
+              f"({cfg.DELTA_ENV}, live8 {cfg.LIVE_MODE})  HA filter: "
+              f"{('entry allowed' if bot.ha.allows_entry() else 'waiting') if cfg.HA_FILTER else 'off'}")
         for e in bot.engines:
             print(json.dumps(e.status(price)))
         return
