@@ -9,6 +9,8 @@ running on Abhineet's AWS Lightsail server (3.106.111.8, user `ubuntu`, code in 
   recorder (`tppd-collector`), `thursday_paper.py` = paper tracker (`tppd-thursday`), `bias_trader.py` = option-flow bias trade (`tppd-bias`: live Thursdays, paper other nights), `vol_ping.py` = hourly
   cron. `bot.py` = the old intraday bot (`tppd-btc`).
 - `deploy/` — systemd units, Caddyfile and the BTC crontab line, as on the server.
+- `paxg/` — the PAXG ladder bot (service `tppd-paxg`, server folder `~/paxg_bot`, own `.env`). Deployed with
+  `~/deploy-paxg main`, not `~/deploy`; tests: `cd paxg && python -m unittest test_paxg`. See `paxg/README.md`.
 
 ## Hard rules
 1. **Never commit secrets.** No `.env`, API keys/secrets, Telegram tokens, P&L page keys, trade data,

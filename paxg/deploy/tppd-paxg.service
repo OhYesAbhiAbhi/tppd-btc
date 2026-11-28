@@ -1,0 +1,17 @@
+[Unit]
+Description=TPPD PAXG ladder bot (live $8 + paper $7 / $8 widening)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/paxg_bot
+ExecStart=/home/ubuntu/paxg_bot/.venv/bin/python paxg_bot.py
+Restart=always
+RestartSec=20
+# SIGTERM: the bot saves state and exits; resting orders stay on Delta and are picked up on start
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

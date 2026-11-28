@@ -1,0 +1,423 @@
+"""Offline tests for the PAXG ladder bot (no keys, no network).
+Run:  cd paxg && python -m unittest -v test_paxg
+"""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("BOT_ENV_FILE", "/nonexistent")
+
+from config import Config                       # noqa: E402
+from delta_client import DeltaAPIError          # noqa: E402
+from exchange import LiveExchange, SimExchange  # noqa: E402
+from heikin import HAFilter, heikin_ashi        # noqa: E402
+from ladder import LadderEngine, Params        # noqa: E402
+from store import Store, format_summary, ist_day  # noqa: E402
+
+LADDER = Config.ladder()
+
+
+class Clock:
+    def __init__(self, t=1_800_000_000):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def engine(step=8.0, target=8.0, scale=1.0, mode="ref", ladder=LADDER, store=None, filt=None, clock=None,
+           state=None, ex=None, price=2000.0):
+    ex = ex or SimExchange(0.01)
+    if ex.price is None:
+        ex.on_price(price)
+    clock = clock or Clock()
+    p = Params("t", step, target, ladder, scale=scale, target_mode=mode, partial_close_seconds=120)
+    return LadderEngine(p, ex, store, filt, state, now=clock), ex, clock
+
+
+def move(e, ex, price):
+    ex.on_price(price)
+    e.tick(price)
+
+
+class LadderTable(unittest.TestCase):
+    def test_buy_to_close_sizes_match_the_strategy(self):
+        p = Params("x", 8, 8, LADDER)
+        self.assertEqual(p.cum, [1, 4, 11, 26, 58, 127, 274, 588, 1259, 2693, 5757, 12303, 26288])
+        self.assertEqual(LADDER, [1, 3, 7, 15, 32, 69, 147, 314, 671, 1434, 3064, 6546, 13985])
+
+
+class FixedStep(unittest.TestCase):
+    def test_open_then_sell_then_target(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        s = e.s
+        self.assertEqual((s["phase"], s["lots"], s["ref"]), ("active", 1, 2000.0))
+        orders = {o["side"]: o for o in ex.open_orders()}
+        self.assertEqual((orders["buy"]["size"], orders["buy"]["limit_price"]), (1, 1992.0))
+        self.assertTrue(orders["buy"]["reduce_only"])
+        self.assertEqual((orders["sell"]["size"], orders["sell"]["limit_price"]), (3, 2008.0))
+
+        move(e, ex, 2008.0)                       # the sell fills -> step 1, new pair from 2008
+        self.assertEqual((s["step"], s["lots"], s["ref"]), (1, 4, 2008.0))
+        orders = {o["side"]: o for o in ex.open_orders()}
+        self.assertEqual((orders["buy"]["size"], orders["buy"]["limit_price"]), (4, 2000.0))
+        self.assertEqual((orders["sell"]["size"], orders["sell"]["limit_price"]), (7, 2016.0))
+
+        move(e, ex, 2000.0)                       # buy fills -> cycle done, sell cancelled
+        self.assertEqual(e.s["phase"], "idle")
+        self.assertEqual(ex.position()["short"], 0)
+        self.assertEqual(ex.open_orders(), [])
+
+    def test_cycle_pnl_after_fees(self):
+        st = Store(":memory:")
+        e, ex, _ = engine(store=st)
+        e.tick(2000.0)
+        move(e, ex, 2008.0)
+        move(e, ex, 2000.0)
+        pnl, fees = st.db.execute("SELECT pnl, fees FROM cycles").fetchone()
+        gross = (1 * 2000 + 3 * 2008 - 4 * 2000) * 0.001          # $0.024
+        fee = (2000 + 3 * 2008 + 4 * 2000) * 0.001 * 0.0001 * 1.18
+        self.assertAlmostEqual(fees, fee, places=6)
+        self.assertAlmostEqual(pnl, gross - fee, places=6)
+        self.assertEqual(st.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0], 3)
+
+    def test_restarts_after_target(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        move(e, ex, 1992.0)
+        self.assertEqual(e.s["phase"], "idle")
+        e.tick(1992.0)                            # new cycle at market
+        self.assertEqual((e.s["phase"], e.s["cycle"], e.s["ref"]), ("active", 2, 1992.0))
+
+    def test_seven_dollar_paper(self):
+        e, ex, _ = engine(step=7, target=7)
+        e.tick(2000.0)
+        levels = sorted(o["limit_price"] for o in ex.open_orders())
+        self.assertEqual(levels, [1993.0, 2007.0])
+
+    def test_last_step_only_buys(self):
+        e, ex, _ = engine(ladder=[1, 3, 7])
+        e.tick(2000.0)
+        move(e, ex, 2008.0)
+        move(e, ex, 2016.0)
+        self.assertEqual((e.s["step"], e.s["lots"]), (2, 11))
+        sides = [o["side"] for o in ex.open_orders()]
+        self.assertEqual(sides, ["buy"])
+        move(e, ex, 2100.0)                       # no stop loss: keeps waiting
+        self.assertEqual((e.s["phase"], ex.position()["short"]), ("active", 11))
+        move(e, ex, 2008.0)
+        self.assertEqual(e.s["phase"], "idle")
+
+    def test_gap_up_fills_sell_at_better_price_and_uses_it_as_ref(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        move(e, ex, 2011.5)                       # sell rests at 2008 -> sim fills at its limit
+        self.assertEqual(e.s["ref"], 2008.0)
+
+    def test_paper_book_survives_restart(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        move(e, ex, 2008.0)
+        saved = {"engine": json.loads(json.dumps(e.s)), "sim": json.loads(json.dumps(ex.dump()))}
+        ex2 = SimExchange(0.01, saved["sim"])
+        e2, _, _ = engine(ex=ex2, state=saved["engine"], clock=clock)
+        move(e2, ex2, 2016.0)
+        self.assertEqual((e2.s["step"], e2.s["lots"]), (2, 11))
+
+
+class Widening(unittest.TestCase):
+    def test_steps_widen_and_target_is_below_average(self):
+        e, ex, _ = engine(step=8, target=6, scale=1.15, mode="avg")
+        e.tick(2000.0)
+        o = {x["side"]: x for x in ex.open_orders()}
+        self.assertEqual((o["buy"]["limit_price"], o["sell"]["limit_price"]), (1994.0, 2008.0))
+        move(e, ex, 2008.0)
+        avg = (2000 + 3 * 2008) / 4                # 2006
+        o = {x["side"]: x for x in ex.open_orders()}
+        self.assertAlmostEqual(o["buy"]["limit_price"], round(avg - 6, 2))
+        self.assertAlmostEqual(o["sell"]["limit_price"], round(2008 + 8 * 1.15, 2))   # 2017.2
+        move(e, ex, 2017.2)
+        o = {x["side"]: x for x in ex.open_orders()}
+        self.assertAlmostEqual(o["sell"]["limit_price"], round(2017.2 + 8 * 1.15 ** 2, 2))
+
+
+class EntryFilter(unittest.TestCase):
+    def test_filter_blocks_new_cycles(self):
+        allow = {"v": False}
+        e, ex, _ = engine(filt=lambda: allow["v"])
+        e.tick(2000.0)
+        self.assertEqual((e.s["phase"], ex.position()["short"]), ("idle", 0))
+        allow["v"] = True
+        e.tick(2000.0)
+        self.assertEqual(e.s["phase"], "active")
+
+    def test_filter_does_not_touch_an_open_cycle(self):
+        allow = {"v": True}
+        e, ex, _ = engine(filt=lambda: allow["v"])
+        e.tick(2000.0)
+        allow["v"] = False
+        move(e, ex, 2008.0)
+        self.assertEqual(e.s["step"], 1)
+
+    def test_heikin_ashi_math_and_last_completed_candle(self):
+        def c(t, o, h, l, cl):
+            return {"time": t, "open": o, "high": h, "low": l, "close": cl}
+        ha = heikin_ashi([c(0, 10, 12, 9, 11), c(900, 11, 13, 10, 12)])
+        self.assertEqual(ha[0], (10.5, 10.5))
+        self.assertEqual(ha[1], (10.5, 11.5))
+
+        class FakeC:
+            def __init__(self, rising):
+                self.rising = rising
+                self.calls = 0
+
+            def candles(self, sym, res, start, end):
+                self.calls += 1
+                out, px = [], 2000.0
+                for i in range(40):
+                    t = start + i * 900
+                    nxt = px + (2 if self.rising else -2)
+                    out.append(c(t, px, max(px, nxt) + 0.5, min(px, nxt) - 0.5, nxt))
+                    px = nxt
+                # the still-forming candle (must be ignored): strongly the other way
+                out.append(c(end, px, px + 50, px - 50, px - 40 if self.rising else px + 40))
+                return out
+        clock = Clock(1_800_000_000 - 1_800_000_000 % 900 + 100)
+        self.assertFalse(HAFilter(FakeC(True), "PAXGUSD", now=clock).allows_entry())
+        f = HAFilter(FakeC(False), "PAXGUSD", now=clock)
+        self.assertTrue(f.allows_entry())
+        f.allows_entry()
+        self.assertEqual(f.c.calls, 1)            # cached within the candle
+        self.assertTrue(HAFilter(FakeC(True), "PAXGUSD", enabled=False, now=clock).allows_entry())
+
+
+class PartialFills(unittest.TestCase):
+    def test_partial_sell_keeps_resting_until_complete(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        sell = [o for o in ex.open_orders() if o["side"] == "sell"][0]
+        ex.partial_fill(sell["id"], 2)
+        e.tick(2001.0)
+        self.assertEqual((e.s["step"], e.s["lots"], e.s["sold_this_step"]), (0, 3, 2))
+        move(e, ex, 2008.0)                       # the last lot fills -> step advances
+        self.assertEqual((e.s["step"], e.s["lots"], e.s["sold_this_step"]), (1, 4, 0))
+        buy = [o for o in ex.open_orders() if o["side"] == "buy"][0]
+        self.assertEqual(buy["size"], 4)
+
+    def test_partial_buy_cancels_sell_then_markets_rest_after_timeout(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        move(e, ex, 2008.0)
+        buy = [o for o in ex.open_orders() if o["side"] == "buy"][0]
+        ex.price = 2000.0
+        ex.partial_fill(buy["id"], 3)
+        e.tick(2000.5)
+        self.assertEqual(e.s["phase"], "closing")
+        self.assertEqual([o["side"] for o in ex.open_orders()], ["buy"])   # sell cancelled
+        clock.t += 60
+        ex.price = 2001.0
+        e.tick(2001.0)
+        self.assertEqual(ex.position()["short"], 1)                      # still waiting
+        clock.t += 61
+        e.tick(2001.0)
+        self.assertEqual((ex.position()["short"], e.s["phase"]), (0, "idle"))
+        self.assertEqual(ex.open_orders(), [])
+
+    def test_partial_buy_then_completes_on_its_own(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        move(e, ex, 2008.0)
+        buy = [o for o in ex.open_orders() if o["side"] == "buy"][0]
+        ex.partial_fill(buy["id"], 1)
+        e.tick(2000.0)
+        move(e, ex, 2000.0)
+        self.assertEqual((e.s["phase"], ex.position()["short"]), ("idle", 0))
+
+    def test_part_filled_sell_left_over_after_target_is_bought_at_market(self):
+        st = Store(":memory:")
+        e, ex, _ = engine(store=st)
+        e.tick(2000.0)
+        move(e, ex, 2008.0)                       # step 1: short 4, sell 7 @2016 resting
+        sell = [o for o in ex.open_orders() if o["side"] == "sell"][0]
+        ex.price = 2016.0
+        ex.partial_fill(sell["id"], 2)            # short 6 now, buy rests for 4
+        e.tick(2016.0)
+        move(e, ex, 2000.0)                       # buy 4 fills; 2 lots left short
+        e.tick(2000.0)
+        self.assertEqual((ex.position()["short"], e.s["phase"]), (0, "idle"))
+        kinds = [r[0] for r in st.db.execute("SELECT kind FROM trades ORDER BY ts, rowid")]
+        self.assertIn("cleanup", kinds)
+
+
+class Recovery(unittest.TestCase):
+    def test_fills_while_bot_was_down_are_picked_up(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        state = json.loads(json.dumps(e.s))
+        ex.on_price(2008.0)                       # sell fills while "down"
+        e2, _, _ = engine(ex=ex, state=state, clock=clock)
+        e2.tick(2008.0)
+        self.assertEqual((e2.s["step"], e2.s["lots"], e2.s["ref"]), (1, 4, 2008.0))
+
+    def test_order_cancelled_by_hand_is_placed_again(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        sell = [o for o in ex.open_orders() if o["side"] == "sell"][0]
+        ex.cancel(sell["id"])
+        e.tick(2001.0)
+        sides = sorted(o["side"] for o in ex.open_orders())
+        self.assertEqual(sides, ["buy", "sell"])
+
+    def test_adopts_short_when_state_is_lost(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        move(e, ex, 2008.0)                       # short 4, sell 7 @2016, buy 4 @2000
+        e2, _, _ = engine(ex=ex, clock=clock)     # no saved state
+        e2.tick(2009.0)
+        s = e2.s
+        self.assertEqual((s["phase"], s["step"], s["lots"], s["ref"]), ("active", 1, 4, 2008.0))
+        o = sorted((x["side"], x["size"], x["limit_price"]) for x in ex.open_orders())
+        self.assertEqual(o, [("buy", 4, 2000.0), ("sell", 7, 2016.0)])
+
+    def test_closed_by_hand_ends_cycle(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        ex.place("buy", 1, None, reduce_only=True)
+        e.tick(2000.0)
+        self.assertEqual(e.s["phase"], "idle")
+        self.assertEqual(ex.open_orders(), [])
+
+    def test_exchange_error_backs_off(self):
+        e, ex, clock = engine()
+
+        def boom(*a, **k):
+            raise DeltaAPIError("insufficient margin")
+        ex.place = boom
+        e.tick(2000.0)
+        self.assertGreater(e.s["retry_after"], clock.t)
+
+
+class FakeDelta:
+    """Stands in for DeltaClient to test the live adapter's request shapes."""
+    def __init__(self):
+        self.placed = []
+        self.lev = None
+        self.polls = 0
+
+    def product(self, sym):
+        return {"id": 77, "tick_size": "0.1"}
+
+    def set_leverage(self, pid, lev):
+        self.lev = (pid, lev)
+
+    def place_order(self, **body):
+        self.placed.append(body)
+        return {"id": 5, "size": body["size"], "unfilled_size": body["size"], "state": "open",
+                "side": body["side"], "limit_price": body.get("limit_price"), "client_order_id": body["client_order_id"]}
+
+    def get_order(self, oid):
+        self.polls += 1
+        return {"id": oid, "size": 1, "unfilled_size": 0, "state": "closed", "side": "sell",
+                "average_fill_price": "4012.3", "limit_price": None}
+
+    def position(self, pid):
+        return {"size": -4, "entry_price": "4010.5"}
+
+
+class LiveAdapter(unittest.TestCase):
+    def test_orders_and_position(self):
+        fd = FakeDelta()
+        lx = LiveExchange(fd, "PAXGUSD", sleep=lambda s: None)
+        lx.set_leverage(100)
+        self.assertEqual(fd.lev, (77, 100))
+        o = lx.place("sell", 1, None, client_id="pxl-x")
+        self.assertEqual((o["avg_price"], o["filled"]), (4012.3, 1))
+        self.assertEqual(fd.placed[0]["order_type"], "market_order")
+        lx.place("buy", 4, 4004.04, reduce_only=True, client_id="pxl-y")
+        b = fd.placed[1]
+        self.assertEqual((b["limit_price"], b["reduce_only"], b["order_type"], b["product_id"]),
+                         ("4004", "true", "limit_order", 77))
+        self.assertEqual(lx.position(), {"short": 4, "long": 0, "entry_price": 4010.5})
+
+
+class Reports(unittest.TestCase):
+    def test_daily_summary_compares_strategies(self):
+        st = Store(":memory:")
+        clock = Clock()
+        e1, x1, _ = engine(store=st, clock=clock)
+        e1.p.name = "live8"
+        e2, x2, _ = engine(step=7, target=7, store=st, clock=clock)
+        e2.p.name = "paper7"
+        for px in (2000.0, 2008.0, 2016.0, 2007.0, 2000.0):
+            move(e1, x1, px)
+            move(e2, x2, px)
+        rows = {r["strategy"]: r for r in st.day_summary(ist_day(clock.t), [e1.status(), e2.status()])}
+        self.assertEqual(rows["live8"]["cycles"], 1)
+        self.assertEqual(rows["live8"]["max_depth"], 2)
+        self.assertGreater(rows["live8"]["peak_margin"], 0)
+        self.assertIn("paper7", rows)
+        self.assertIn("live8:", format_summary(list(rows.values())))
+        with tempfile.TemporaryDirectory() as d:
+            st.write_summary_csv(Path(d) / "s.csv", list(rows.values()))
+            st.export_trades(Path(d) / "t.csv")
+            self.assertTrue((Path(d) / "t.csv").read_text().startswith("ts,"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FakeMarket:
+    def __init__(self):
+        self.px = 2000.0
+
+    def product(self, sym):
+        return {"id": 1, "tick_size": "0.01"}
+
+    def ticker(self, sym):
+        return {"close": str(self.px), "mark_price": str(self.px)}
+
+    def candles(self, sym, res, start, end):
+        out, px = [], 2100.0
+        for i in range(30):                     # falling: HA not bullish -> entries allowed
+            out.append({"time": start + i * 900, "open": px, "high": px + 1, "low": px - 3, "close": px - 2})
+            px -= 2
+        return out
+
+
+class BotLoop(unittest.TestCase):
+    def test_paper_run_end_to_end_with_restart_and_summary(self):
+        import paxg_bot
+
+        class Cfg(Config):
+            pass
+        with tempfile.TemporaryDirectory() as d:
+            Cfg.DATA_DIR, Cfg.LIVE_MODE = d, "paper"
+            clock = Clock()
+            m = FakeMarket()
+            bot = paxg_bot.Bot(Cfg, client=m, now=clock)
+            self.assertEqual([e.p.name for e in bot.engines], ["live8", "paper7", "widen8"])
+            for px in (2000.0, 2007.0, 2008.0, 2016.0):
+                m.px = px
+                bot.step()
+            self.assertEqual([e.s["step"] for e in bot.engines], [2, 2, 1])  # widen8 next sell is 2017.20
+            bot2 = paxg_bot.Bot(Cfg, client=m, now=clock)                   # restart from files
+            self.assertEqual([e.s["step"] for e in bot2.engines], [2, 2, 1])
+            m.px = 1990.0
+            clock.t += 86400                                                # next IST day
+            bot2.step()                                                     # all three hit target
+            self.assertEqual([e.s["phase"] for e in bot2.engines], ["idle"] * 3)
+            bot2.step()                                                     # and start again
+            self.assertEqual([e.s["cycle"] for e in bot2.engines], [2, 2, 2])
+            self.assertEqual(bot2.store.db.execute("SELECT COUNT(*) FROM cycles").fetchone()[0], 3)
+            self.assertTrue((Path(d) / "daily_summary.csv").exists())
+
+
+class Defaults(unittest.TestCase):
+    def test_heikin_ashi_filter_is_off_by_default(self):
+        self.assertFalse(Config.HA_FILTER)
+        import paxg_bot
+        self.assertTrue(all(not p.use_filter for p, _ in paxg_bot.strategy_params(Config)))
