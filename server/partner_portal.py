@@ -126,6 +126,50 @@ def position_open(slug):
         return False
 
 
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def health(slug):
+    """What the partner's bot last saw with their key: {"key": "ok"|"ip"|"key"|..., "margin_used", "ts"}."""
+    return read_json(pdir(slug) / "data" / "health.json", {})
+
+
+def recent_alert(slug, hours=36):
+    a = read_json(pdir(slug) / "data" / "alerts.json", [])
+    a = [x for x in a if isinstance(x, dict) and now() - float(x.get("ts", 0)) < hours * 3600]
+    return a[-1] if a else None
+
+
+KEY_LABEL = {"ok": "Key OK", "ip": "IP not whitelisted", "key": "Key not recognised",
+             "permission": "No Trading permission", "error": "Key check failed"}
+
+
+def key_status(slug):
+    h = health(slug)
+    if not h:
+        return "not checked yet"
+    lab = KEY_LABEL.get(h.get("key"), str(h.get("key")))
+    mu = h.get("margin_used")
+    lo = (h.get("last_order_error") or {}).get("kind")
+    if h.get("key") == "ok" and lo == "permission":
+        lab = "No Trading permission"
+    age = int((now() - float(h.get("ts", 0))) // 60)
+    return lab + (f" &middot; margin in use {mu:.0%}" if isinstance(mu, (int, float)) else "") + f" &middot; {age} min ago"
+
+
+def envelope_ok(env):
+    try:
+        e = json.loads(env)
+        return (len(env) < 4000 and e.get("v") == 1
+                and all(isinstance(e.get(k), str) and e[k] for k in ("wk", "iv", "ct")))
+    except (ValueError, AttributeError):
+        return False
+
+
 def results(slug):
     return pr.days(pdir(slug) / "data" / "trades.csv")
 
@@ -168,8 +212,8 @@ def signup(st, form):
     return True, token
 
 
-def partner_action(st, p, form):
-    """Lots / Live-Off / paper day / close now, from the partner's own page (password checked by caller)."""
+def partner_action(st, p, form, activate=None):
+    """Lots / Live-Off / paper day / close now / replace key, from the partner's own page (password checked by caller)."""
     g = lambda k: (form.get(k) or [""])[0].strip()
     a, slug = g("a"), p["slug"]
     if p["status"] != "active":
@@ -201,6 +245,20 @@ def partner_action(st, p, form):
         days_.symmetric_difference_update({d})
         c["paper_dates"] = sorted(days_)
         msg = f"{dd:%d %b}: " + ("paper day." if d in days_ else "back to normal.")
+    elif a == "replacekey":
+        if not envelope_ok(g("envelope")):
+            return "The key could not be encrypted in your browser. Please use a recent Chrome or Safari."
+        if position_open(slug):
+            return "You have a trade open. Replace the key after it closes (your bot needs a restart to use it)."
+        old = p["envelope"]
+        st.q("UPDATE partners SET envelope=?, updated=? WHERE slug=?", (g("envelope"), now(), slug))
+        ok, why = (activate or activate_instance)(slug)
+        if not ok:
+            st.q("UPDATE partners SET envelope=?, updated=? WHERE slug=?", (old, now(), slug))
+            st.log(slug, "partner", "replace key failed")
+            return f"Could not switch to the new key ({why}). Your old key is still in use; tell Abhineet."
+        st.log(slug, "partner", "replaced key")
+        return "New key saved and your bot restarted with it. In a minute this page shows whether Delta accepts it."
     elif a == "close":
         if not position_open(slug):
             return "You have no open trade."
@@ -349,15 +407,29 @@ def partner_page(st, p, y, m, msg=""):
             "<p>Connected. You get one message a day.</p>" if p["tg_chat"] else
             f"<p><a href='https://t.me/{esc(bot)}?start={esc(p['tg_code'])}'>Open Telegram and press Start</a> "
             f"to get one message a day with your result.</p>") + "</div>")
+    al = recent_alert(p["slug"]) if p["status"] == "active" else None
+    banner = (f"<div class=msg style='border-left:4px solid var(--bad)'><b>Account problem:</b> {esc(al['text'])} "
+              f"Until it's fixed, nights are recorded as paper.</div>") if al else ""
+    pub = PUBKEY.read_text().strip() if PUBKEY.exists() else ""
+    keycard = "" if p["status"] != "active" or not pub else f"""<div class=card><h2>Delta API key</h2>
+<p>Status: <b>{key_status(p['slug'])}</b></p>
+<details><summary>Replace key</summary><p class=mute>Delta can't change an existing key's permissions. Create a new key with
+<b>Read</b> and <b>Trading</b>, whitelist IP <b>{SERVER_IP}</b>, then enter it here. Not possible while a trade is open.</p>
+<form method=post action="{base}/do" onsubmit="seal(event)" data-pub="{esc(pub)}" autocomplete=off>
+<input type=hidden name=a value=replacekey><input type=hidden name=envelope>
+<label>New Delta API key</label><input name=dkey required spellcheck=false autocapitalize=off>
+<label>New Delta API secret</label><input name=dsecret type=password required spellcheck=false autocapitalize=off>
+<label>Your password / PIN</label><input name=pw type=password required>
+<p><button>Save new key</button></p><p class=mute id=m></p></form></details></div><script>{JOIN_JS}</script>"""
     status = {"pending": "Waiting for approval.", "active": "", "suspended": "Paused by Abhineet.",
               "revoked": "Access ended."}.get(p["status"], "")
-    return page("My results", f"""<h1>{esc(p['name'])}</h1>{f'<div class=msg>{esc(msg)}</div>' if msg else ''}{f'<div class=msg>{status}</div>' if status else ''}
+    return page("My results", f"""<h1>{esc(p['name'])}</h1>{banner}{f'<div class=msg>{esc(msg)}</div>' if msg else ''}{f'<div class=msg>{status}</div>' if status else ''}
 <div class=card><div class=row><a href="{base}?m={prev_m[0]}-{prev_m[1]:02d}">&larr;</a><h2 style="text-align:center">{date(y, m, 1):%B %Y}</h2>
 <a style="text-align:right" href="{base}?m={next_m[0]}-{next_m[1]:02d}">&rarr;</a></div>
 <div class=kpi><div>Month (live)<b class={money_cls(mt['live_net'])}>{pr.money(mt['live_net'])}</b></div><div>Live days<b>{mt['live_days']}</b></div>
 <div>Winning days<b>{mt['win_days']}</b></div><div>All-time live<b class={money_cls(alltime)}>{pr.money(alltime)}</b></div>
 <div>Paper (not counted)<b class=paper>{pr.money(mt['paper_net'])}</b></div></div><br>
-<div class=cal>{''.join(f'<div class=mute>{w}</div>' for w in pr.WEEKDAY)}{''.join(cells)}</div></div>{ctrl}{tgcard}""")
+<div class=cal>{''.join(f'<div class=mute>{w}</div>' for w in pr.WEEKDAY)}{''.join(cells)}</div></div>{ctrl}{keycard}{tgcard}""")
 
 
 def master_page(st, msg=""):
@@ -377,10 +449,13 @@ def master_page(st, msg=""):
         rows.append(f"<tr><td><b>{esc(p['name'])}</b><br><span class=mute>{esc(p['contact'])}</span></td><td>{esc(p['status'])}"
                     f"{' &middot; ' + ('live' if c.get('live', True) else 'paper') if p['status'] == 'active' else ''}</td>"
                     f"<td>{esc(c.get('lots') or p['lots'])}</td><td class={money_cls(mt['live_net'])}>{pr.money(mt['live_net'])}</td>"
-                    f"<td class={money_cls(allt)}>{pr.money(allt)}</td><td>{'open' if position_open(p['slug']) else ''}</td><td>{acts}</td></tr>")
+                    f"<td class={money_cls(allt)}>{pr.money(allt)}</td><td>{'open' if position_open(p['slug']) else ''}</td>"
+                    f"<td>{key_status(p['slug']) if p['status'] == 'active' else ''}"
+                    f"{('<br><span class=neg>' + esc(al['text']) + '</span>') if (al := recent_alert(p['slug']) if p['status'] == 'active' else None) else ''}</td>"
+                    f"<td>{acts}</td></tr>")
     link = f"https://3-106-111-8.sslip.io/p/join?c={st.get('invite', '')}"
     return page("Master", f"""<h1>Partners</h1>{f'<div class=msg>{esc(msg)}</div>' if msg else ''}
-<div class=card><table><tr><th>Partner</th><th>Status</th><th>Lots</th><th>Month live</th><th>All-time</th><th>Trade</th><th></th></tr>{''.join(rows) or '<tr><td colspan=7 class=mute>No partners yet.</td></tr>'}</table></div>
+<div class=card style="overflow-x:auto"><table><tr><th>Partner</th><th>Status</th><th>Lots</th><th>Month live</th><th>All-time</th><th>Trade</th><th>Delta key</th><th></th></tr>{''.join(rows) or '<tr><td colspan=8 class=mute>No partners yet.</td></tr>'}</table></div>
 <div class=card><h2>Sign-up link</h2><input readonly value="{esc(link)}" onclick="this.select()">
 <form method=post action='/master/do'><p><button class=ghost name=a value=newinvite>Make a new link (old one stops working)</button></p></form></div>""")
 

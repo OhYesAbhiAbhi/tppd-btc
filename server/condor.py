@@ -64,6 +64,7 @@ import csv
 import json
 import logging
 import math
+import re
 import os
 import sys
 import time
@@ -103,6 +104,31 @@ def _cred(name):
         return (Path(d) / name).read_text().strip()
     except OSError:
         return ""
+
+
+# Account problems Delta reports, matched on its error text (checked in this order)
+ACCOUNT_PROBLEMS = [
+    ("ip", r"ip_not_whitelist|whitelist|\bip\b"),
+    ("key", r"invalid_api_key|api.?key|signature|expired"),
+    ("permission", r"permission|unauthori[sz]ed|forbidden|not.allowed|http 40[13]"),
+    ("margin", r"insufficient|margin|balance"),
+]
+ALERT_TEXT = {
+    "ip": "Delta refused the API key: this server's IP (3.106.111.8) is not whitelisted on it. Add it in Delta -> API keys.",
+    "key": "Delta does not recognise the API key (deleted, expired or mistyped). Create a new key with Read + Trading and IP 3.106.111.8.",
+    "permission": ("Delta refused an order: the API key has no Trading permission. Delta can't add it to an existing key: "
+                   "create a new key with Read + Trading and IP 3.106.111.8."),
+    "margin": "Could not trade live: {detail}. Free up margin or add funds in Delta.",
+}
+
+
+def account_problem(text):
+    """'ip' | 'key' | 'permission' | 'margin' | None for a Delta error or a margin-check reason."""
+    t = str(text or "").lower()
+    for kind, rx in ACCOUNT_PROBLEMS:
+        if re.search(rx, t):
+            return kind
+    return None
 
 
 class CondorConfig:
@@ -150,7 +176,8 @@ class CondorConfig:
     STOP_PER_LOT = _env("CONDOR_STOP_PER_LOT", 0.0, float)    # stop $/lot for control-file lots; 0 = MAX_LOSS_USD/FIXED_LOTS
     AUTO_PAPER = _env("CONDOR_AUTO_PAPER", False, bool)       # live entry blocked (key/balance/margin) -> paper that night
     ALERTS = _env("CONDOR_ALERTS", "full")                    # full = Telegram as before | off = log only
-    ENTRY_DELAY_SEC = _env("CONDOR_ENTRY_DELAY_SEC", 0, int)  # wait this long after the entry signal (staggered entries)
+    ENTRY_DELAY_SEC = _env("CONDOR_ENTRY_DELAY_SEC", 0, int)
+    HEALTH_EVERY_SEC = _env("CONDOR_HEALTH_EVERY_SEC", 1800, int)  # key + margin check into data/health.json  # wait this long after the entry signal (staggered entries)
     PERP_SYMBOL = _env("CONDOR_PERP_SYMBOL", "BTCUSD")
     MAX_MARGIN_USE_PCT = _env("CONDOR_MAX_MARGIN_USE_PCT", 0.50, float)
     EXPIRY_HOUR_IST, EXPIRY_MIN_IST = 17, 30
@@ -254,6 +281,52 @@ class Condor:
         if self.now() - self.last_note.get(key, 0) >= every_s:
             self.last_note[key] = self.now()
             log.info(msg)
+
+    def _write_json(self, name, obj):
+        tmp = self.dir / (name + ".tmp")
+        tmp.write_text(json.dumps(obj, indent=1))
+        tmp.replace(self.dir / name)
+
+    def alert(self, kind, detail=""):
+        """Account problem (ip / key / permission / margin): logged, added to data/alerts.json (read by the
+        partner portal and results bot) and, for the owner's bot, sent on Telegram. Once per kind per night."""
+        night = self.night_day().isoformat()
+        sent = self.state.setdefault("alerts", {})
+        if sent.get(kind) == night:
+            return
+        sent[kind] = night
+        self.save()
+        text = ALERT_TEXT.get(kind, "{detail}").format(detail=detail)
+        log.warning(f"ACCOUNT PROBLEM ({kind}): {text} [{detail}]")
+        try:
+            items = json.loads((self.dir / "alerts.json").read_text())
+        except (OSError, ValueError):
+            items = []
+        items = (items + [{"ts": self.now(), "night": night, "kind": kind, "text": text}])[-20:]
+        self._write_json("alerts.json", items)
+        if (self.cfg.ALERTS or "full").strip().lower() == "full":
+            self.notify(f"ACCOUNT PROBLEM: {text} The bot keeps retrying.")
+
+    def health(self, force=False):
+        """Every CONDOR_HEALTH_EVERY_SEC: read the wallet with this bot's key and record key OK / problem and
+        margin in use in data/health.json. Catches IP and key problems hours before an entry."""
+        if self.cfg.MODE != "live" or not self.cfg.API_KEY:
+            return
+        if not force and self.now() - getattr(self, "last_health", 0) < self.cfg.HEALTH_EVERY_SEC:
+            return
+        self.last_health = self.now()
+        h = {"ts": self.now(), "last_order_error": self.state.get("last_order_error")}
+        try:
+            w = self.c.wallet() or []
+            usd = next((x for x in w if x.get("asset_symbol") == "USD"), None) or {}
+            bal, avail = st._f(usd.get("balance")), st._f(usd.get("available_balance"))
+            h.update(key="ok", balance=round(bal, 2), margin_used=round(1 - avail / bal, 3) if bal > 0 else None)
+        except DeltaAPIError as e:
+            kind = account_problem(str(e))
+            h.update(key=kind or "error", error=str(e)[:200])
+            if kind in ("ip", "key", "permission"):
+                self.alert(kind, str(e)[:160])
+        self._write_json("health.json", h)
 
     def product(self, symbol, fresh=False):
         if fresh or symbol not in self.products:
@@ -693,14 +766,18 @@ class Condor:
         if tmode == "live":
             ok, why_m = self.margin_ok()
             if not ok:
+                self.alert(account_problem(why_m) or "margin", why_m)
                 if not cfg.AUTO_PAPER:
                     return False, why_m
                 tmode, treason = "paper", f"live entry not possible: {why_m}"
+
+        def paper_legs():
+            return {name: {"symbol": L[name].symbol, "product_id": L[name].product_id, "kind": L[name].kind,
+                           "strike": L[name].strike, "side": side,
+                           "entry": L[name].ask if side == "buy" else L[name].bid} for name, side in order}
+
         if tmode == "paper":
-            for name, side in order:
-                c = L[name]
-                legs[name] = {"symbol": c.symbol, "product_id": c.product_id, "kind": c.kind,
-                              "strike": c.strike, "side": side, "entry": c.ask if side == "buy" else c.bid}
+            legs = paper_legs()
         else:
             want, err = lots, ""
             for name, side in order:
@@ -709,6 +786,10 @@ class Condor:
                     px, got = self._work_order(c, side, want)
                 except DeltaAPIError as e:              # e.g. insufficient margin on the 2nd leg
                     err, got = f" ({e})", 0
+                    problem = account_problem(str(e))
+                    self.state["last_order_error"] = {"ts": self.now(), "kind": problem, "error": str(e)[:200]}
+                    if problem:
+                        self.alert(problem, str(e)[:160])
                 if got > 0:
                     legs[name] = {"symbol": c.symbol, "product_id": c.product_id, "kind": c.kind,
                                   "strike": c.strike, "side": side, "entry": px, "qty": got}
@@ -722,12 +803,18 @@ class Condor:
                 for name in ("put_short", "call_short", "put_wing", "call_wing"):
                     if name in legs:
                         self._close(legs[name], legs[name]["side"], legs[name]["qty"])
-                return False, f"a leg could not be filled{err}; anything filled was closed again"
-            for name in legs:
-                extra = legs[name]["qty"] - want
-                if extra > 0:
-                    self._close(legs[name], legs[name]["side"], extra)
-            lots = want
+                problem = (self.state.get("last_order_error") or {}).get("kind") if err else None
+                if not legs and problem and cfg.AUTO_PAPER:     # Delta refused the first order: paper tonight
+                    tmode, treason = "paper", f"live entry not possible: Delta refused the order ({problem})"
+                    legs = paper_legs()
+                else:
+                    return False, f"a leg could not be filled{err}; anything filled was closed again"
+            else:
+                for name in legs:
+                    extra = legs[name]["qty"] - want
+                    if extra > 0:
+                        self._close(legs[name], legs[name]["side"], extra)
+                lots = want
         credit = sum(l["entry"] * (1 if l["side"] == "sell" else -1) for l in legs.values())
         fees_in = sum(self.fee(l["entry"], p["spot"]) for l in legs.values())
         stop, warn = self.stop_for(lots)
@@ -1093,8 +1180,13 @@ class Condor:
         self.notify(f"Nightly bot started ({self.cfg.MODE}, {kind} "
                     f"${(self.cfg_stop_text if self.cfg.CONTROL_FILE else self.cfg.MAX_LOSS_USD):.0f}{extra}). "
                     f"{win}{skip}")
+        try:
+            self.health(force=True)
+        except Exception:
+            log.exception("health check failed")
         while True:
             try:
+                self.health()
                 self.step()
             except DeltaAPIError as e:
                 log.warning(f"API error: {e}")

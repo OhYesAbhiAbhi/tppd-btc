@@ -313,3 +313,106 @@ class TestCredentials(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAccountProblems(PartnerBase):
+    IP_ERR = "GET /v2/wallet/balances failed: {'code': 'ip_not_whitelisted_for_api_key', 'context': {'client_ip': '3.106.111.8'}}"
+    PERM_ERR = "POST /v2/orders failed: {'code': 'unauthorized'}"
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.API_KEY = "k"
+
+    def alerts(self):
+        try:
+            return json.load(open(os.path.join(self.tmp, "alerts.json")))
+        except FileNotFoundError:
+            return []
+
+    def health(self):
+        return json.load(open(os.path.join(self.tmp, "health.json")))
+
+    def test_classifier(self):
+        self.assertEqual(cd.account_problem(self.IP_ERR), "ip")
+        self.assertEqual(cd.account_problem("failed: {'code': 'invalid_api_key'}"), "key")
+        self.assertEqual(cd.account_problem("Signature Mismatch"), "key")
+        self.assertEqual(cd.account_problem(self.PERM_ERR), "permission")
+        self.assertEqual(cd.account_problem("HTTP 401 on /v2/orders: denied"), "permission")
+        self.assertEqual(cd.account_problem("margin in use 59% > 50%"), "margin")
+        self.assertEqual(cd.account_problem("{'code': 'insufficient_margin'}"), "margin")
+        self.assertIsNone(cd.account_problem("network error on GET /v2/tickers"))
+
+    def test_health_ok_records_margin(self):
+        self.fx.used = 0.12
+        self.b.health(force=True)
+        h = self.health()
+        self.assertEqual((h["key"], h["margin_used"]), ("ok", 0.12))
+
+    def test_ip_refused_shows_in_health_and_alerts_once(self):
+        def bad():
+            raise cd.DeltaAPIError(self.IP_ERR)
+        self.fx.wallet = bad
+        self.b.health(force=True)
+        self.b.health(force=True)
+        self.assertEqual(self.health()["key"], "ip")
+        a = self.alerts()
+        self.assertEqual([x["kind"] for x in a], ["ip"])
+        self.assertIn("3.106.111.8", a[0]["text"])
+        self.assertNotIn("client_ip", a[0]["text"])                 # raw Delta text stays in the log only
+
+    def test_no_trading_permission_means_paper_night_with_alert(self):
+        self.cfg.AUTO_PAPER = True
+        self.ctl(lots=50, live=True)
+
+        def refuse(**o):
+            raise cd.DeltaAPIError(self.PERM_ERR)
+        self.fx.place_order = refuse
+        pos = self.enter()
+        self.assertEqual(pos["trade_mode"], "paper")
+        self.assertIn("Delta refused the order (permission)", pos["paper_reason"])
+        self.assertEqual([x["kind"] for x in self.alerts()], ["permission"])
+        self.assertEqual(self.b.state["last_order_error"]["kind"], "permission")
+
+    def test_margin_block_alerts(self):
+        self.cfg.AUTO_PAPER = True
+        self.fx.used = 0.59
+        self.ctl(lots=50, live=True)
+        self.assertEqual(self.enter()["trade_mode"], "paper")
+        a = self.alerts()
+        self.assertEqual(a[0]["kind"], "margin")
+        self.assertIn("margin in use 59% > 50%", a[0]["text"])
+
+    def test_alert_again_next_night_only(self):
+        self.b.alert("ip")
+        self.b.alert("ip")
+        self.assertEqual(len(self.alerts()), 1)
+        self.b.state["alerts"]["ip"] = "2000-01-01"
+        self.b.alert("ip")
+        self.assertEqual(len(self.alerts()), 2)
+
+
+class TestOwnerAccountAlert(Base):
+    style = "strangle"
+    mode = "live"
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.FIXED_LOTS, self.cfg.MAX_LOTS, self.cfg.MAX_LOSS_USD, self.cfg.WARN_USD = 200, 200, 180.0, 100.0
+
+    def test_owner_gets_one_telegram_and_keeps_retrying(self):
+        said = []
+        self.b.notify = said.append
+
+        def refuse(**o):
+            raise cd.DeltaAPIError("POST /v2/orders failed: {'code': 'ip_not_whitelisted_for_api_key'}")
+        real = self.fx.place_order
+        self.fx.place_order = refuse
+        self.b.step()
+        self.b.step()
+        self.assertIsNone(self.b.state["open"])                      # no paper fallback for the owner
+        probs = [m for m in said if m.startswith("ACCOUNT PROBLEM")]
+        self.assertEqual(len(probs), 1)
+        self.assertIn("not whitelisted", probs[0])
+        self.fx.place_order = real                                  # IP added: next try trades live
+        self.b.step()
+        self.assertEqual(self.b.state["open"]["trade_mode"], "live")

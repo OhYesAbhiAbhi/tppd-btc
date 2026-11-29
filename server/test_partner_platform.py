@@ -269,3 +269,66 @@ class TestWelcome(TestResultsBot):
         self.assertIn(f"/p/{p['token']}", self.sent[-1][1])
         b.handle(self.upd(777, "/link"))
         self.assertNotIn(p["token"], self.sent[-1][1])            # strangers never get it
+
+
+class TestAccountAlerts(TestResultsBot):
+    def test_alert_forwarded_once_to_partner_and_owner_without_details(self):
+        p = self.active()
+        b = self.bot()
+        owner = []
+        b.owner = owner.append
+        b.handle(self.upd(555, f"/start {p['tg_code']}"))
+        d = os.path.join(self.tmp, p["slug"], "data")
+        os.makedirs(d, exist_ok=True)
+        import json as _j
+        t = b.now()
+        open(os.path.join(d, "alerts.json"), "w").write(_j.dumps([{"ts": t - 60, "night": "2026-11-28", "kind": "permission",
+            "text": "Delta refused an order: the API key has no Trading permission."}]))
+        self.assertEqual(b.alerts(), 1)
+        self.assertEqual(b.alerts(), 0)
+        msg = self.sent[-1][1]
+        self.assertIn("no Trading permission", msg)
+        self.assertIn("Replace key", msg)
+        self.assertEqual(owner, ["Ravi Kumar: Delta refused an order: the API key has no Trading permission."])
+
+    def test_page_banner_key_status_and_replace_form(self):
+        p = self.active()
+        d = os.path.join(self.tmp, p["slug"], "data")
+        os.makedirs(d, exist_ok=True)
+        import json as _j
+        open(os.path.join(d, "health.json"), "w").write(_j.dumps({"ts": self.pp.now(), "key": "ok", "margin_used": 0.59}))
+        open(os.path.join(d, "alerts.json"), "w").write(_j.dumps([{"ts": self.pp.now(), "kind": "margin",
+            "text": "Could not trade live: margin in use 59% > 50%. Free up margin or add funds in Delta."}]))
+        h = self.pp.partner_page(self.st, p, 2026, 11)
+        self.assertIn("Account problem:", h)
+        self.assertIn("Key OK &middot; margin in use 59%", h)
+        self.assertIn("value=replacekey", h)
+        m = self.pp.master_page(self.st)
+        self.assertIn("margin in use 59%", m)
+
+    def test_replace_key(self):
+        p = self.active()
+        new_env = __import__("json").dumps(pv.seal(self.pub, {"key": "NEWKEY77", "secret": "NEWSEC77"}))
+        f = lambda **kw: {k: [v] for k, v in kw.items()}
+        called = []
+        msg = self.pp.partner_action(self.st, p, f(a="replacekey", envelope=new_env), activate=lambda s: (called.append(s) or (True, "")))
+        self.assertIn("New key saved", msg)
+        self.assertEqual(called, [p["slug"]])
+        q = self.st.partner(slug=p["slug"])
+        self.assertEqual(pv.open_envelope(self.priv, __import__("json").loads(q["envelope"]))["key"], "NEWKEY77")
+        self.assertNotIn("NEWKEY77", str(self.st.q("SELECT * FROM partners")))
+
+    def test_replace_key_refused_with_open_trade_and_rolled_back_on_failure(self):
+        p = self.active()
+        new_env = __import__("json").dumps(pv.seal(self.pub, {"key": "N", "secret": "S"}))
+        f = lambda **kw: {k: [v] for k, v in kw.items()}
+        d = os.path.join(self.tmp, p["slug"], "data")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "state.json"), "w").write('{"open": {"lots": 5}}')
+        self.assertIn("trade open", self.pp.partner_action(self.st, p, f(a="replacekey", envelope=new_env), activate=lambda s: (True, "")))
+        os.remove(os.path.join(d, "state.json"))
+        old = self.st.partner(slug=p["slug"])["envelope"]
+        msg = self.pp.partner_action(self.st, p, f(a="replacekey", envelope=new_env), activate=lambda s: (False, "helper failed"))
+        self.assertIn("old key is still in use", msg)
+        self.assertEqual(self.st.partner(slug=p["slug"])["envelope"], old)
+        self.assertIn("could not be encrypted", self.pp.partner_action(self.st, p, f(a="replacekey", envelope="plain"), activate=lambda s: (True, "")))

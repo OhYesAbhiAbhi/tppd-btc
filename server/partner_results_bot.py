@@ -43,14 +43,33 @@ def tg(token, method, **params):
     return d.get("result")
 
 
+def owner_telegram():
+    """The owner's own alert bot (from ~/btc_bot/.env), for partner account-problem notices."""
+    env = {}
+    try:
+        for line in open(os.environ.get("PARTNER_OWNER_ENV", os.path.expanduser("~/btc_bot/.env"))):
+            k, _, v = line.strip().partition("=")
+            env[k.strip()] = v.split(" #", 1)[0].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_CHAT_ID")
+
+
+def to_owner(text):
+    tok, chat = owner_telegram()
+    if tok and chat:
+        tg(tok, "sendMessage", chat_id=chat, text=f"[partners] {text}")
+
+
 def service_active(slug):
     r = subprocess.run(["systemctl", "is-active", f"tppd-partner@{slug}"], capture_output=True, text=True)
     return r.stdout.strip() == "active"
 
 
 class ResultsBot:
-    def __init__(self, st, token, send=None, active=service_active, now_fn=None):
+    def __init__(self, st, token, send=None, active=service_active, now_fn=None, owner=None):
         self.st, self.token = st, token
+        self.owner = owner or to_owner
         self.send = send or (lambda chat, text: tg(token, "sendMessage", chat_id=chat, text=text))
         self.active = active
         self.now = now_fn or time.time
@@ -126,6 +145,27 @@ class ResultsBot:
             n += 1
         return n
 
+    def alerts(self):
+        """New account problems from a partner's bot (data/alerts.json): to the partner and to the owner."""
+        n = 0
+        for p in self.st.q("SELECT * FROM partners WHERE status='active'"):
+            key = f"alert:{p['slug']}"
+            seen = float(self.st.get(key, "0"))
+            new = [a for a in pp.read_json(pp.pdir(p["slug"]) / "data" / "alerts.json", [])
+                   if isinstance(a, dict) and float(a.get("ts", 0)) > seen]
+            for a in new:
+                fix = (" Then use Replace key on your dashboard." if a.get("kind") in ("key", "permission") else "")
+                try:
+                    if p["tg_chat"]:
+                        self.send(p["tg_chat"], f"Account problem: {a['text']}{fix} "
+                                                f"Until it's fixed, nights are recorded as paper.")
+                    self.owner(f"{p['name']}: {a['text']}")
+                except Exception:
+                    break                                    # retried on the next loop
+                self.st.put(key, str(a["ts"]))
+                n += 1
+        return n
+
     def safety(self):
         """Trade open but the partner's bot is not running: tell them once per position."""
         for p in self.st.q("SELECT * FROM partners WHERE status='active' AND tg_chat IS NOT NULL"):
@@ -152,6 +192,7 @@ class ResultsBot:
                     except Exception:
                         pass
                 self.welcome()
+                self.alerts()
                 self.daily()
                 self.safety()
             except Exception:
