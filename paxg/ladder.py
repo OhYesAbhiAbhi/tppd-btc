@@ -18,7 +18,12 @@ Partial fills (the exchange is the source of truth, the engine reads order fills
     resting for PARTIAL_CLOSE_SECONDS; whatever is still short after that is bought at market
     (reduce-only). The same market clean-up runs if the buy completes but a part-filled sell
     left a few extra lots short.
-  - An order that disappears without filling (cancelled by hand, expired) is placed again.
+  - An order that disappears without filling (cancelled by hand, expired) is placed again, but only once
+    the exchange has confirmed it is no longer open. A failed read is an exchange error (back off and
+    retry), never "the order is gone": treating it as gone left the old order resting next to a new one,
+    and the duplicate's fills were never booked (live8 cycle 191, 7 Dec 2026).
+  - Safety net: every SWEEP_SECONDS the engine cancels any order of its own for this cycle that it is not
+    tracking and books what it filled, and it alerts if the exchange position differs from its own count.
 
 Restart: the engine saves its state after every tick. On start it re-reads its orders by id and
 the position, so fills that happened while it was down are picked up. If the state file is gone
@@ -33,12 +38,13 @@ from delta_client import DeltaAPIError
 class Params:
     def __init__(self, name, step, target, ladder, scale=1.0, target_mode="ref", lot_size=0.001,
                  leverage=100, maker_fee=0.0001, taker_fee=0.0001, gst=0.18, partial_close_seconds=120,
-                 retry_seconds=60, prefix="pxl", use_filter=True):
+                 retry_seconds=60, prefix="pxl", use_filter=True, sweep_seconds=30):
         self.name, self.step, self.target, self.ladder = name, step, target, list(ladder)
         self.scale, self.target_mode, self.lot_size, self.leverage = scale, target_mode, lot_size, leverage
         self.maker_fee, self.taker_fee, self.gst = maker_fee, taker_fee, gst
         self.partial_close_seconds, self.retry_seconds = partial_close_seconds, retry_seconds
         self.prefix, self.use_filter = prefix, use_filter
+        self.sweep_seconds = sweep_seconds
         self.cum = []
         t = 0
         for x in self.ladder:
@@ -54,7 +60,8 @@ def fresh_state():
     return {"phase": "idle", "cycle": 0, "step": 0, "ref": None, "lots": 0, "cost": 0.0,
             "sold_this_step": 0, "buy_oid": None, "sell_oid": None, "closing_since": None,
             "cycle_start": None, "cash": 0.0, "fees": 0.0, "recorded": {}, "peak_lots": 0,
-            "peak_margin": 0.0, "peak_capital": 0.0, "retry_after": 0, "last_price": None}
+            "peak_margin": 0.0, "peak_capital": 0.0, "retry_after": 0, "last_price": None,
+            "last_sweep": 0, "mismatch": 0, "mismatch_alerted": False}
 
 
 class LadderEngine:
@@ -163,11 +170,15 @@ class LadderEngine:
 
     def _active(self, short):
         s = self.s
+        self._sweep()
+        if s["phase"] != "active":
+            return
         buy, sell = self._get(s["buy_oid"]), self._get(s["sell_oid"])
         if buy:
             self._record(buy)
         if sell:
             self._record_sell(sell)
+        self._check_position(short)
         # target reached (fully or partly), or the position was closed by hand
         if short == 0 or (buy and buy["filled"] > 0):
             if sell and sell["state"] == "open":
@@ -222,6 +233,9 @@ class LadderEngine:
         if buy and buy["state"] == "open":
             self._record(self.ex.cancel(buy["id"]))
         left = self.ex.position()["short"]
+        if left > s["lots"]:
+            self.notify(f"{self.p.name}: WARNING cycle {s['cycle']}: Delta shows short {left} lots but the bot "
+                        f"counts {s['lots']}; buying all {left} back at market to finish the cycle")
         if left > 0:
             o = self.ex.place("buy", left, None, reduce_only=True, client_id=self.cid("c"))
             self._record(o, kind="cleanup")
@@ -271,12 +285,52 @@ class LadderEngine:
 
     # -------------------------------------------------------------- helpers
     def _get(self, oid):
+        """The order as the exchange has it now. A failed read raises (tick backs off and retries):
+        it must never look like a vanished order, or a duplicate gets placed next to the live one."""
         if oid is None:
             return None
-        try:
-            return self.ex.order(oid)
-        except DeltaAPIError:
-            return None
+        return self.ex.order(oid)
+
+    def _ours_this_cycle(self, o):
+        return (o.get("client_id") or "").startswith(f"{self.p.prefix}-{self.p.name[:6]}-{self.s['cycle']}-")
+
+    def _sweep(self):
+        """Cancel and book any open order of ours for this cycle that the engine is not tracking
+        (e.g. placed by a request that timed out after the exchange had accepted it)."""
+        s = self.s
+        if self.now() - (s.get("last_sweep") or 0) < self.p.sweep_seconds:
+            return
+        s["last_sweep"] = self.now()
+        added = 0
+        for o in self.ex.open_orders():
+            if not self._ours_this_cycle(o) or o["id"] in (s["buy_oid"], s["sell_oid"]):
+                continue
+            o = self.ex.cancel(o["id"])
+            new = self._record(o, kind="untracked")
+            if o["side"] == "sell":
+                added += new
+            self.notify(f"{self.p.name}: cycle {s['cycle']}: cancelled an untracked {o['side']} order "
+                        f"{o['id']} ({o['size']} lots @ {o['limit_price']}); {new} lots of it had filled and are now booked")
+        if added and s["buy_oid"] is not None:              # the resting buy no longer covers the whole short
+            buy = self.ex.cancel(s["buy_oid"])
+            self._record(buy)
+            if buy["filled"] > 0:                           # the target was already being hit: finish it
+                s["phase"] = "closing"
+                s["closing_since"] = self.now()
+                return
+            s["buy_oid"] = None                             # placed again below for the full short
+
+    def _check_position(self, short):
+        """Alert (once per cycle) if the exchange's short differs from the engine's count twice running."""
+        s = self.s
+        if short == s["lots"] or short == 0:
+            s["mismatch"] = 0
+            return
+        s["mismatch"] = (s.get("mismatch") or 0) + 1
+        if s["mismatch"] >= 2 and not s.get("mismatch_alerted"):
+            s["mismatch_alerted"] = True
+            self.notify(f"{self.p.name}: WARNING cycle {s['cycle']}: Delta shows short {short} lots but the bot "
+                        f"counts {s['lots']}. Check for orders placed by hand or untracked fills.")
 
     def _cancel_strays(self):
         for o in self.ex.open_orders():

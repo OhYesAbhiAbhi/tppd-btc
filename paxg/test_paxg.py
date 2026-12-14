@@ -300,6 +300,112 @@ class Recovery(unittest.TestCase):
         self.assertGreater(e.s["retry_after"], clock.t)
 
 
+class DuplicateOrders(unittest.TestCase):
+    """live8 cycle 191 (7 Dec 2026): failed order reads left duplicate step sells resting."""
+
+    def test_failed_read_backs_off_and_never_places_a_duplicate(self):
+        e, ex, clock = engine()
+        e.tick(2000.0)
+        real = ex.order
+
+        def flaky(oid):
+            raise DeltaAPIError("network error on GET /v2/orders")
+        ex.order = flaky
+        e.tick(2001.0)
+        e.tick(2001.0)
+        self.assertGreater(e.s["retry_after"], clock.t)
+        ex.order = real
+        clock.t += 61
+        e.tick(2001.0)
+        sides = sorted(o["side"] for o in ex.open_orders())
+        self.assertEqual(sides, ["buy", "sell"])
+
+    def test_untracked_order_of_this_cycle_is_cancelled_and_its_fills_booked(self):
+        st = Store(":memory:")
+        notes = []
+        e, ex, clock = engine(store=st)
+        e.notify = notes.append
+        e.tick(2000.0)
+        stray = ex.place("sell", 3, 2008.0, client_id=e.cid("s"))   # e.g. a placement that timed out
+        ex.partial_fill(stray["id"], 2)
+        self.assertEqual(ex.position()["short"], 3)
+        clock.t += 31
+        e.tick(2001.0)
+        self.assertEqual(ex.order(stray["id"])["state"], "cancelled")
+        self.assertEqual(e.s["lots"], 3)
+        kinds = [r[0] for r in st.db.execute("SELECT kind FROM trades WHERE order_id=?", (str(stray["id"]),))]
+        self.assertEqual(kinds, ["untracked"])
+        self.assertTrue(any("untracked sell" in n for n in notes))
+        move(e, ex, 1992.0)                                          # target buys back all 3 -> no loss booked
+        pnl = st.db.execute("SELECT pnl FROM cycles").fetchone()[0]
+        self.assertGreater(pnl, 0)
+
+    def test_position_mismatch_alerts_once(self):
+        notes = []
+        e, ex, _ = engine()
+        e.notify = notes.append
+        e.tick(2000.0)
+        ex.place("sell", 2, None)                                    # a short opened by hand
+        for _ in range(4):
+            e.tick(2001.0)
+        warn = [n for n in notes if "WARNING" in n]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("short 3 lots but the bot counts 1", warn[0])
+
+
+class Reconcile(unittest.TestCase):
+    """Cycle 191 as it happened: three copies of the step-1 sell filled, the bot booked one."""
+
+    def _db(self):
+        st = Store(":memory:")
+        T = 1_796_620_000
+        st.trade("live8", 191, 0, "sell", 1, 3727.7, 0.0004, "100", "open", T)
+        st.trade("live8", 191, 0, "sell", 3, 3735.7, 0.0013, "102", "add", T + 1680)
+        st.trade("live8", 191, 1, "sell", 7, 3743.7, 0.0031, "104", "add", T + 2200)
+        st.trade("live8", 191, 2, "buy", 11, 3735.7, 0.0048, "105", "target", T + 2580)
+        st.trade("live8", 191, 2, "buy", 6, 3735.7, 0.0026, "106", "cleanup", T + 2589)
+        st.cycle("live8", 191, T, T + 2590, 2, 11, -22.38, 0.0123, 0.4, 0.45, "target")
+        st.cycle("paper7", 191, T, T + 2590, 0, 1, 0.01, 0.0, 0.0, 0.0, "target")
+        return st.db, T
+
+    @staticmethod
+    def _fill(ts, side, size, px, oid, role="maker", fid=None):
+        from datetime import datetime, timezone
+        iso = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        return {"id": f"{oid}-{ts}" if fid is None else fid, "created_at": iso, "side": side, "size": size, "price": str(px),
+                "order_id": int(oid), "role": role}
+
+    def test_missed_duplicate_sells_are_found_and_pnl_corrected(self):
+        import reconcile
+        db, T = self._db()
+        f = self._fill
+        fills = [f(T, "sell", 1, 3727.7, 100, "taker"), f(T + 1680, "sell", 3, 3735.7, 101),
+                 f(T + 1680, "sell", 3, 3735.7, 102), f(T + 1680, "sell", 3, 3735.7, 103),
+                 f(T + 2200, "sell", 7, 3743.7, 104), f(T + 2580, "buy", 11, 3735.7, 105),
+                 f(T + 2589, "buy", 6, 3735.7, 106, "taker"), f(T + 9999, "sell", 2, 3700.0, 999, "taker")]
+        missing, outside = reconcile.plan(db, fills, T - 100)
+        (key, rows), = missing.items()
+        self.assertEqual(key[0], 191)
+        self.assertEqual([(r[1], r[2], r[5]) for r in rows], [("sell", 3, "101"), ("sell", 3, "103")])
+        self.assertEqual([(r[1], r[2]) for r in outside], [("sell", 2)])
+        cash = sum(r[3] * r[2] * 0.001 for r in rows)
+        self.assertAlmostEqual(-22.38 + cash, 0.034, places=2)      # the cycle really made ~ +3 cents
+
+    def test_fills_pages_backwards_without_duplicates(self):
+        from delta_client import DeltaClient
+        f = self._fill
+        allf = [f(1_796_600_000 + i, "sell", 1, 3700, 500 + i, fid=i) for i in range(5)]
+
+        for newest_first in (True, False):
+            class C(DeltaClient):
+                def _request(self, method, path, params=None, body=None, auth=False):
+                    from delta_client import iso_us
+                    inside = [x for x in allf if params["start_time"] <= iso_us(x["created_at"]) <= params["end_time"]]
+                    return sorted(inside, key=lambda x: x["created_at"], reverse=newest_first)[:params["page_size"]]
+            got = C().fills(1, 1_796_000_000_000_000, 1_797_000_000_000_000, page_size=2)
+            self.assertEqual([x["id"] for x in got], [0, 1, 2, 3, 4])
+
+
 class FakeDelta:
     """Stands in for DeltaClient to test the live adapter's request shapes."""
     def __init__(self):

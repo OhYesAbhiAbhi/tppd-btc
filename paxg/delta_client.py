@@ -24,6 +24,15 @@ BASE_URLS = {
 }
 
 
+def iso_us(s):
+    """'2026-12-07T06:23:02.820253Z' -> microseconds since the epoch."""
+    from datetime import datetime, timezone
+    s = s.rstrip("Z")
+    main, _, frac = s.partition(".")
+    dt = datetime.strptime(main, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    return int(dt.timestamp()) * 1_000_000 + int((frac + "000000")[:6])
+
+
 class DeltaAPIError(Exception):
     pass
 
@@ -116,6 +125,28 @@ class DeltaClient:
     def open_orders(self, product_id):
         return self._request("GET", "/v2/orders", {"product_ids": product_id, "states": "open,pending"},
                              auth=True) or []
+
+    def fills(self, product_id, start_us, end_us, page_size=100):
+        """Every fill in [start_us, end_us] (microseconds), oldest first. A window that comes back full
+        is split in two and read again, so the result never depends on the order Delta pages in."""
+        out, seen = [], set()
+
+        def read(a, b):
+            page = self._request("GET", "/v2/fills", {"product_ids": product_id, "start_time": int(a),
+                                                      "end_time": int(b), "page_size": page_size},
+                                 auth=True) or []
+            if len(page) >= page_size and b - a > 1:
+                mid = (a + b) // 2
+                read(a, mid)
+                read(mid + 1, b)
+                return
+            for f in page:
+                if f.get("id") not in seen:
+                    seen.add(f.get("id"))
+                    out.append(f)
+
+        read(int(start_us), int(end_us))
+        return sorted(out, key=lambda f: iso_us(f["created_at"]))
 
     def position(self, product_id):
         """Position in one product: {'size': signed contracts (negative = short), 'entry_price': ...}."""
