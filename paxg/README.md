@@ -28,6 +28,15 @@ spike. It never touches a cycle that is already open. Default is off: a new cycl
   `PARTIAL_CLOSE_SECONDS` (120 s), then whatever is still short is bought at market (reduce-only).
 - **Buy fills while a sell was part-filled:** the few extra lots are bought at market straight away.
 - An order cancelled by hand is placed again on the next check (every 3 s).
+- A failed order read is an exchange error (back off 60 s and retry). The order is only placed again once
+  Delta confirms it is no longer open. (Before this, a failed read left duplicate step sells resting.)
+- Every 30 s the bot cancels any order of its own for the current cycle that it is not tracking and books
+  what it filled; it sends a WARNING if Delta's short differs from its own count.
+
+### Checking the books against Delta
+`python reconcile.py` lists every Delta fill since go-live that the bot never booked, per cycle, with the
+corrected PnL. `python reconcile.py --apply` books them (backs up `data/paxg.db` first) so the dashboard
+shows the true numbers.
 
 ### Restarts
 State is saved every 3 s (`data/state_<name>.json`). Orders rest on Delta while the bot is down; on start
@@ -51,6 +60,7 @@ around step 11 (12,303 lots ≈ $45k); step 12 (26,288 lots ≈ $96k) needs more
 | `exchange.py` | `LiveExchange` (Delta orders) and `SimExchange` (paper fills) |
 | `heikin.py` | 15m Heikin Ashi entry filter |
 | `store.py` | SQLite trade log, daily peaks, daily summary |
+| `reconcile.py` | Compare the trade log with Delta's fills; book missed fills |
 | `delta_client.py` | Signed Delta client (copied from `server/`, plus orders/position/leverage calls) |
 | `config.py` | All settings; override in `.env` |
 | `test_paxg.py` | offline tests (no keys, no network) |

@@ -129,7 +129,8 @@ def _fills(db, strategy, cycle, t0, t1):
         args.append(t1)
     rows = db.execute(q + " ORDER BY ts", args).fetchall()
     return [{"time": fmt_ts(ts), "side": side, "lots": lots, "price": r2(px), "fee": round(fee or 0, 4),
-             "kind": {"add": "Sell (step)", "target": "Buy (target)", "cleanup": "Buy (market finish)"}.get(
+             "kind": {"add": "Sell (step)", "target": "Buy (target)", "cleanup": "Buy (market finish)",
+                  "untracked": "Sell (duplicate order)" if side == "sell" else "Buy (duplicate order)"}.get(
                  kind, kind), "step": (step or 0) + 1} for ts, side, lots, px, fee, kind, step in rows]
 
 
