@@ -4,7 +4,13 @@ Cycle:
   1. Short ladder[0] lots at market. Its fill price is the reference ("ref").
   2. Rest a limit BUY for the whole short at the target and a limit SELL of the next step's lots
      at ref + gap(step).
-       target = ref - TARGET            (fixed strategies: from the most recent sell fill)
+       target = buy_ref - TARGET        (fixed strategies; buy_ref = the most recent sell's PLANNED level,
+                                         its limit price. If a sell fills above its level because the price
+                                         jumped through it, the target stays $TARGET below the level, not the
+                                         fill: from the fill it could sit above the average short and close
+                                         the cycle at a loss (live8 cycle 303, 10 Dec 2026). With
+                                         target_from="fill" it is the old rule: the most recent sell fill.)
+       next sell = ref + gap(step)      (ref = the most recent sell FILL, so the ladder never speeds up)
               = average short - TARGET  (widening strategy)
        gap(step) = STEP * SCALE**step   (SCALE = 1 for fixed steps)
   3. SELL fills -> cancel the buy, ref = that sell's fill price, step + 1, place the next pair.
@@ -38,13 +44,14 @@ from delta_client import DeltaAPIError
 class Params:
     def __init__(self, name, step, target, ladder, scale=1.0, target_mode="ref", lot_size=0.001,
                  leverage=100, maker_fee=0.0001, taker_fee=0.0001, gst=0.18, partial_close_seconds=120,
-                 retry_seconds=60, prefix="pxl", use_filter=True, sweep_seconds=30):
+                 retry_seconds=60, prefix="pxl", use_filter=True, sweep_seconds=30, target_from="planned"):
         self.name, self.step, self.target, self.ladder = name, step, target, list(ladder)
         self.scale, self.target_mode, self.lot_size, self.leverage = scale, target_mode, lot_size, leverage
         self.maker_fee, self.taker_fee, self.gst = maker_fee, taker_fee, gst
         self.partial_close_seconds, self.retry_seconds = partial_close_seconds, retry_seconds
         self.prefix, self.use_filter = prefix, use_filter
         self.sweep_seconds = sweep_seconds
+        self.target_from = target_from
         self.cum = []
         t = 0
         for x in self.ladder:
@@ -57,7 +64,7 @@ class Params:
 
 
 def fresh_state():
-    return {"phase": "idle", "cycle": 0, "step": 0, "ref": None, "lots": 0, "cost": 0.0,
+    return {"phase": "idle", "cycle": 0, "step": 0, "ref": None, "buy_ref": None, "lots": 0, "cost": 0.0,
             "sold_this_step": 0, "buy_oid": None, "sell_oid": None, "closing_since": None,
             "cycle_start": None, "cash": 0.0, "fees": 0.0, "recorded": {}, "peak_lots": 0,
             "peak_margin": 0.0, "peak_capital": 0.0, "retry_after": 0, "last_price": None,
@@ -87,7 +94,12 @@ class LadderEngine:
         return s["cost"] / s["lots"] if s["lots"] else s["ref"]
 
     def buy_level(self):
-        base = self.avg_price() if self.p.target_mode == "avg" else self.s["ref"]
+        if self.p.target_mode == "avg":
+            base = self.avg_price()
+        elif self.p.target_from == "planned" and self.s.get("buy_ref") is not None:
+            base = min(self.s["buy_ref"], self.s["ref"])
+        else:
+            base = self.s["ref"]
         return base - self.p.target
 
     def sell_level(self):
@@ -146,7 +158,7 @@ class LadderEngine:
         s["cycle_start"] = self.now()
         s["phase"] = "active"
         self._record(o, kind="open")
-        s["ref"] = o["avg_price"]
+        s["ref"] = s["buy_ref"] = o["avg_price"]
         self.notify(f"{self.p.name}: cycle {s['cycle']} opened, short {s['lots']} @ {s['ref']:.2f}")
         self._place_pair()
 
@@ -203,6 +215,7 @@ class LadderEngine:
             s["step"] += 1
             s["sold_this_step"] = 0
             s["ref"] = sell["avg_price"] or sell["limit_price"]
+            s["buy_ref"] = sell["limit_price"] or s["ref"]
             self.notify(f"{self.p.name}: cycle {s['cycle']} step {s['step']}: short {s['lots']} lots, "
                         f"last sell {s['ref']:.2f}, buy target {self.buy_level():.2f}")
             self._place_pair()
@@ -276,7 +289,7 @@ class LadderEngine:
         for o in mine:
             self.ex.cancel(o["id"])
         s["cycle"] += 1
-        s.update({"phase": "active", "step": step, "ref": ref, "lots": short, "cost": entry * short,
+        s.update({"phase": "active", "step": step, "ref": ref, "buy_ref": ref, "lots": short, "cost": entry * short,
                   "cash": entry * short * self.p.lot_size, "fees": 0.0, "recorded": {},
                   "sold_this_step": short - self.p.cum[step], "cycle_start": self.now(), "peak_lots": short})
         self.notify(f"{self.p.name}: adopted an existing short of {short} lots (avg {entry:.2f}) as step {step}, "
