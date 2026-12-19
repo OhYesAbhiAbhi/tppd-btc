@@ -117,6 +117,35 @@ class FixedStep(unittest.TestCase):
         move(e, ex, 2011.5)                       # sell rests at 2008 -> sim fills at its limit
         self.assertEqual(e.s["ref"], 2008.0)
 
+    def _jump_through_step_2(self, target_from):
+        """Cycle 303 in small: the step-2 sell is placed after the price has already jumped past its level."""
+        st = Store(":memory:")
+        e, ex, _ = engine(store=st)
+        e.p.target_from = target_from
+        e.tick(2000.0)                            # short 1 @2000, sell 3 rests @2008
+        ex.on_price(2008.0)                       # sell 3 fills at its level
+        ex.on_price(2030.0)                       # the price runs on before the bot looks
+        e.tick(2030.0)                            # step 1: sell 7 @2016 is through the market -> fills @2030
+        e.tick(2030.0)                            # step 2
+        return e, ex, st
+
+    def test_gap_fill_keeps_buy_target_below_the_planned_level(self):
+        e, ex, st = self._jump_through_step_2("planned")
+        s = e.s
+        self.assertEqual((s["step"], s["lots"], s["ref"], s["buy_ref"]), (2, 11, 2030.0, 2016.0))
+        orders = {o["side"]: o for o in ex.open_orders()}
+        self.assertEqual((orders["buy"]["size"], orders["buy"]["limit_price"]), (11, 2008.0))
+        self.assertEqual(orders["sell"]["limit_price"], 2038.0)      # next sell still $8 above the real fill
+        move(e, ex, 2008.0)
+        self.assertGreater(st.db.execute("SELECT pnl FROM cycles").fetchone()[0], 0)
+
+    def test_fill_mode_is_the_old_rule_and_can_lose(self):
+        e, ex, st = self._jump_through_step_2("fill")
+        orders = {o["side"]: o for o in ex.open_orders()}
+        self.assertEqual(orders["buy"]["limit_price"], 2022.0)
+        move(e, ex, 2022.0)
+        self.assertLess(st.db.execute("SELECT pnl FROM cycles").fetchone()[0], 0)
+
     def test_paper_book_survives_restart(self):
         e, ex, clock = engine()
         e.tick(2000.0)

@@ -14,6 +14,12 @@ and a daily summary (IST day) compares them.
 At the last step only the buy rests. **No stop loss, no time exit, loops forever.** `LADDER_MULT=2` doubles every step.
 
 **Sell fills** → cancel the buy, step up, new pair from that sell's fill price.
+
+**Price jumps through a step (`TARGET_FROM=planned`, default).** If the price has already passed a step's
+level when the bot places that sell, it fills at once at the market price (e.g. 69 lots at 3808.30 instead
+of 3794.50 on 10 Dec). The next sell still goes $8 above that real fill, but the buy-back goes $8 below the
+step's **planned** level (3786.50), not below the fill (3800.30). Below the fill it sat above the average
+short and the cycle closed at a loss (cycle 303, -$0.70). `TARGET_FROM=fill` restores the old rule.
 **Buy fills** → cancel the sell, cycle done, start again (subject to the filter below).
 
 ### Entry filter (optional, OFF by default)
