@@ -37,6 +37,14 @@ class T(unittest.TestCase):
                         "exit_ist", "exit_value", "settle_price", "fees_out", "net_usd", "net_pct_cost", "note"])
             w.writerow(["straddle_hold", "2026-11-05 22:31", "2026-11-06 17:30", 100, 76500, 76500, 76600, 1700, 1,
                         "2026-11-06 17:40", 0, 76500, 0, "-170.5", "-1", "settled"])
+        thul = os.path.join(cls.d, "thu_live.csv")
+        with open(thul, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["strategy", "entry_ist", "expiry", "lots", "put", "call", "spot_entry", "cost", "fees_in",
+                        "exit_ist", "exit_value", "settle_price", "fees_out", "net_usd", "net_pct_cost", "note"])
+            w.writerow(["strangle30_live", "2026-12-24 00:00", "2026-12-24 17:30", 100, 46000, 49000, 47500, 560, 1,
+                        "2026-12-24 17:40", 2000, 51000, 0.5, "143.5", "2.5", "settled (exchange settlement); live"])
+        os.environ.update(BTC_PNL_THU_LIVE=thul)
         os.environ.update(BTC_PNL_LIVE=live, BTC_PNL_THU=thu, BTC_PNL_REENTRY=os.path.join(cls.d, "none.csv"), BTC_PNL_MANUAL=os.path.join(cls.d, "manual", "trades.csv"),
                           BTC_PNL_STATE=os.path.join(cls.d, "none.json"), BTC_PNL_KEY="secretkey123", BTC_PNL_PORT="18095")
         import btc_pnl
@@ -113,6 +121,15 @@ class T(unittest.TestCase):
         self.assertIn("Thu A straddle hold (paper)", h)
         self.assertIn('class="s paper"', h)
         self.assertIn('<div class="v">0</div>', h)            # no live days in Nov in the sample
+
+    def test_thursday_live_counted(self):
+        now = datetime(2026, 12, 25, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+        h = self.m.page((2026, 12), "secretkey123", now)
+        self.assertIn("Thu B 0.30 strangle (live)", h)
+        self.assertIn("+$143.50", h)
+        self.assertIn("<td>Thu B 0.30 strangle (live)</td><td class=\"r\">1</td>", h)   # in the month table, counted
+        rows = [r for r in self.m.load() if r["label"].startswith("Thu B 0.30 strangle (live)")]
+        self.assertTrue(rows and rows[0]["live"])
 
     def test_server_key(self):
         srv = self.m.ThreadingHTTPServer(("127.0.0.1", 18095), self.m.H)
