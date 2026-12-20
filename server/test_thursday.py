@@ -131,6 +131,7 @@ class LiveBase(Base):
         self.fx.used = 0.0
         self.msgs = []
         self.b.notify_live = lambda m: self.msgs.append(m)
+        self.b.filter_readings = lambda: (55.0, 2.0)          # crash filter met unless a test says otherwise
 
     def live_rows(self):
         with open(f"{self.tmp}/thursday_live.csv") as f:
@@ -159,6 +160,7 @@ class TestThursdayLive(LiveBase):
         self.b.step()
         b2 = ThursdayPaper(self.fx, self.cfg, now_fn=lambda: self.clock[0], sleep_fn=lambda s: None)
         b2.notify_live = lambda m: None
+        b2.filter_readings = lambda: (55.0, 2.0)
         b2.step()                                            # restart: keeps the live position, no new orders
         self.assertEqual(len(self.fx.orders), n)
         self.assertIsNotNone(b2.state["live"])
@@ -244,6 +246,65 @@ class TestThursdayLive(LiveBase):
         self.assertEqual(self.fx.orders, [])
         self.assertIn("account check failed", self.msgs[-1])
         self.assertEqual(len(self.b.state["paper"]), 3)
+
+
+class TestCrashFilter(LiveBase):
+    def test_low_vol_no_live_buy(self):
+        self.b.filter_readings = lambda: (35.0, 3.0)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIsNone(self.b.state["live"])
+        self.assertIn("crash filter not met", self.msgs[-1])
+        self.assertEqual(len(self.b.state["paper"]), 3)         # paper still recorded
+
+    def test_oi_falling_no_live_buy(self):
+        self.b.filter_readings = lambda: (60.0, -0.8)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("OI 24h -0.80%", self.msgs[-1])
+
+    def test_oi_just_below_threshold(self):
+        self.b.filter_readings = lambda: (60.0, 1.49)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+
+    def test_both_met_buys(self):
+        self.b.filter_readings = lambda: (45.0, 1.5)
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+        self.assertIn("LIVE BUY", self.msgs[-1])
+
+    def test_missing_reading_no_buy(self):
+        self.b.filter_readings = lambda: (60.0, None)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("unavailable", self.msgs[-1])
+
+    def test_readings_logged_every_night(self):
+        self.b.filter_readings = lambda: (35.0, 3.0)
+        self.b.step()
+        with open(f"{self.tmp}/thursday_filter.csv") as f:
+            r = list(csv.DictReader(f))
+        self.assertEqual(len(r), 1)
+        self.assertEqual((r[0]["rv24"], r[0]["oi24"], r[0]["buy"]), ("35.0", "3.0", "0"))
+
+    def test_filter_can_be_opened_up(self):
+        self.cfg.LIVE_MIN_RV24, self.cfg.LIVE_MIN_OI24 = 0.0, -100.0
+        self.b.filter_readings = lambda: (10.0, -5.0)
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+
+    def test_oi_change_math(self):
+        import thursday_paper as tp
+        class R:
+            def raise_for_status(self): pass
+            def json(self): return [{"sumOpenInterest": "100000"}] + [{"sumOpenInterest": "101000"}] * 23 + [{"sumOpenInterest": "102000"}]
+        orig = tp.requests.get
+        tp.requests.get = lambda *a, **k: R()
+        try:
+            self.assertAlmostEqual(ThursdayPaper.oi_change_24h(self.b), 2.0)
+        finally:
+            tp.requests.get = orig
 
 
 if __name__ == "__main__":

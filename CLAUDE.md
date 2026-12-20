@@ -34,4 +34,4 @@ running on Abhineet's AWS Lightsail server (3.106.111.8, user `ubuntu`, code in 
 
 ## Current live settings (owner's .env, not in git)
 Strangle, 200 lots, $180 stop ($0.90/lot), vol switch, dampened entry 22:30–11:30 IST, 10-min dip confirm,
-2% drift exit, skip Thursdays (Thursday instead: live strategy B, 0.30-delta strangle bought and held, THU_LIVE_LOTS=100, from 24 Dec 2026), hot-night skip (`CONDOR_VOL_SKIP_RV`, 24h vol > 50%), Fed-day skip (`CONDOR_FED_SKIP`).
+2% drift exit, skip Thursdays (Thursday instead: live strategy B, 0.30-delta strangle bought and held, THU_LIVE_LOTS=100, from 24 Dec 2026, only when 24h vol > 40% and Binance OI +1.5% in 24h), hot-night skip (`CONDOR_VOL_SKIP_RV`, 24h vol > 50%), Fed-day skip (`CONDOR_FED_SKIP`).
