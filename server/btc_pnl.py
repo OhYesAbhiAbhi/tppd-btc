@@ -5,6 +5,7 @@ Reads the bot's own trade logs and serves a month calendar of net P&L in USD (wi
   paper  ~/btc_bot/data_reentry/trades.csv         -> "Re-entry (paper)"   (greyed, not counted)
   paper  ~/btc_bot/data_thursday/thursday.csv      -> "Thu A/B/C (paper)"  (greyed, not counted)
   manual ~/btc_bot/data_manual/trades.csv          -> "Manual trades"      (counted; added with --add-manual)
+  live   ~/btc_bot/data_thursday/thursday_live.csv -> "Thu B 0.30 strangle (live)" (counted; from 24 Dec 2026)
 Profit is counted on the IST day a trade closed (settlement = expiry day, 17:30).
 
     python btc_pnl.py                 # serve on 127.0.0.1:$BTC_PNL_PORT (default 8095); Caddy maps /btc/ to it
@@ -44,10 +45,12 @@ SOURCES = [  # (path, default label, short label, live?)
     (os.environ.get("BTC_PNL_REENTRY", str(HERE / "data_reentry" / "trades.csv")), "Re-entry (paper)", "re-ent", False),
     (os.environ.get("BTC_PNL_THU", str(HERE / "data_thursday" / "thursday.csv")), "Thu paper", "Thu", False),
     (os.environ.get("BTC_PNL_MANUAL", str(HERE / "data_manual" / "trades.csv")), "Manual trades", "manual", True),
+    (os.environ.get("BTC_PNL_THU_LIVE", str(HERE / "data_thursday" / "thursday_live.csv")), "Thu B live", "Thu B", True),
 ]
 THU_NAMES = {"straddle_hold": ("Thu A straddle hold (paper)", "Thu A"),
              "strangle30_hold": ("Thu B 0.30 strangle (paper)", "Thu B"),
-             "straddle_2x": ("Thu C straddle 2x (paper)", "Thu C")}
+             "straddle_2x": ("Thu C straddle 2x (paper)", "Thu C"),
+             "strangle30_live": ("Thu B 0.30 strangle (live)", "Thu B L")}
 STATE = os.environ.get("BTC_PNL_STATE", str(HERE / "data_condor" / "state.json"))
 
 
@@ -290,7 +293,7 @@ def page(month, key, now=None, cur="usd"):
     h.append(f'<div class="note">{html.escape(open_line())}Net P&amp;L (traded in USD) from the bot\'s own trade log: fill prices '
              f'minus Delta fees as the bot calculates them (0.01% of notional capped at 3.5% of premium, +18% GST), '
              f'not Delta\'s account statement. ₹ shown at {INR:g} per $ (BTC_PNL_INR); switch with $ / ₹ at the top. Under each trade: lots · entry time (IST; date shown if the trade was entered the day before) · how it closed: Full = held to the 17:30 settlement, 25% TP = take profit on a volatile night, Vol exit = 60-min volatility exit on a calm night, Stop = stop loss. Profit is counted on the IST day a trade closed '
-             f'(settlement = expiry day 17:30). Thursdays are skipped by the live bot. Paper trades are greyed and not '
+             f'(settlement = expiry day 17:30). Thursdays are skipped by the live strangle; from 24 Dec 2026 strategy B (0.30-delta strangle bought and held) trades live on Thursdays. Paper trades are greyed and not '
              f'counted. Updated {now:%d %b %H:%M}.</div></div></body></html>')
     return "\n".join(h)
 

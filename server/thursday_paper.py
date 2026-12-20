@@ -1,4 +1,4 @@
-"""PAPER-ONLY Thursday option-buying tracker. Never places orders; needs no API key.
+"""Thursday option-buying tracker: three PAPER strategies, plus strategy B bought LIVE (THU_LIVE_LOTS).
 
 Every Thursday in the entry window (CONDOR_ENTRY_IST, default 21:30 IST, +60 min) it "buys" three
 positions for Friday's 17:30 expiry at Delta's real ask prices, THU_LOTS lots each (default 100):
@@ -9,12 +9,21 @@ positions for Friday's 17:30 expiry at Delta's real ask prices, THU_LOTS lots ea
 Fees as the live bot (0.01% notional capped at 3.5% of premium, +18% GST). Results:
 ~/btc_bot/data_thursday/thursday.csv, Telegram tag [thursday-paper]. Based on
 btc-thursday-long-options-2026-10-31 (backtest: hold versions made money in both halves but depend on a few
-big nights; 2x exit was weak). Run alongside CONDOR_SKIP_DAYS=Thu on the live bot; pick one later.
+big nights; 2x exit was weak). Run alongside CONDOR_SKIP_DAYS=Thu on the live bot.
+
+LIVE B (from 20 Dec 2026, after 7 paper Thursdays: A +$858, B +$821, C +$320; btc-paper-review-2026-12-20):
+at the same moment as the paper buy, it also BUYS strategy B's two legs on Delta, THU_LIVE_LOTS each
+(default 100; 0 = paper only), and holds them to settlement. No stop: the most it can lose is what it paid.
+It skips the live buy (Telegram line, paper still recorded) when: no API key; B would cost more than
+THU_LIVE_MAX_COST_USD (default $150); the account already holds either B symbol (e.g. the live strangle is
+short that strike - buying it would net against the strangle); the wallet's free USD is under 1.2x the cost.
+If only one leg fills, it sells that leg back. Results: data_thursday/thursday_live.csv (counted on the P&L
+page as "Thu B 0.30 strangle (live)"), Telegram tag [thursday-live].
 
     python thursday_paper.py            # run forever (service tppd-thursday)
     python thursday_paper.py --report   # paper results by strategy
     python thursday_paper.py --status   # what it is doing now
-    python thursday_paper.py --once     # what it would buy right now (records nothing)
+    python thursday_paper.py --once     # what it would buy right now (records nothing, no orders)
 """
 import argparse
 import csv
@@ -26,7 +35,8 @@ import requests
 
 import condor as cd
 import strategy as st
-from condor import IST, Condor, CondorConfig, DeltaAPIError, DeltaClient, intrinsic, log, setup_logging
+from condor import (IST, Condor, CondorConfig, DeltaAPIError, DeltaClient, account_problem, intrinsic, log,
+                    setup_logging)
 
 
 def _env(name, default, cast=str):
@@ -45,11 +55,18 @@ class ThursdayConfig(CondorConfig):
     DELTA_TOL = _env("THU_DELTA_TOL", 0.08, float)
     MAX_SPREAD_PCT = _env("THU_MAX_SPREAD_PCT", 0.25, float)
     CHECK_SECONDS = _env("THU_CHECK_SECONDS", 30, int)
+    LIVE_LOTS = _env("THU_LIVE_LOTS", 100, int)       # strategy B bought live with this many lots; 0 = paper only
+    LIVE_MAX_COST_USD = _env("THU_LIVE_MAX_COST_USD", 150.0, float)  # skip the live buy if B costs more
+    LIVE_KEY = CondorConfig.API_KEY                   # the owner's Delta key (paper parts never use it)
+    LIVE_SECRET = CondorConfig.API_SECRET
+    LIVE_SETTLE_MAX_H = 3                             # stop waiting for Delta to settle after this many hours
 
 
 STRATS = {"straddle_hold": "A: ATM straddle, hold to 17:30",
           "strangle30_hold": "B: 0.30-delta strangle, hold to 17:30",
           "straddle_2x": "C: ATM straddle, sell at 2x cost"}
+LIVE_NAME = "strangle30_live"
+LIVE_LABEL = "B LIVE: 0.30-delta strangle, hold to 17:30"
 COLS = ["strategy", "entry_ist", "expiry", "lots", "put", "call", "spot_entry", "cost", "fees_in",
         "exit_ist", "exit_value", "settle_price", "fees_out", "net_usd", "net_pct_cost", "note"]
 
@@ -59,6 +76,7 @@ class ThursdayPaper(Condor):
         super().__init__(client, cfg, **kw)
         self.state.setdefault("paper", {})
         self.state.setdefault("last_thu", None)
+        self.state.setdefault("live", None)
 
     def notify(self, msg):
         log.info(msg)
@@ -66,6 +84,16 @@ class ThursdayPaper(Condor):
             try:
                 requests.post(f"https://api.telegram.org/bot{self.cfg.TELEGRAM_BOT_TOKEN}/sendMessage",
                               json={"chat_id": self.cfg.TELEGRAM_CHAT_ID, "text": f"[thursday-paper] {msg}"},
+                              timeout=5)
+            except requests.RequestException:
+                pass
+
+    def notify_live(self, msg):
+        log.info(msg)
+        if self.cfg.TELEGRAM_BOT_TOKEN and self.cfg.TELEGRAM_CHAT_ID:
+            try:
+                requests.post(f"https://api.telegram.org/bot{self.cfg.TELEGRAM_BOT_TOKEN}/sendMessage",
+                              json={"chat_id": self.cfg.TELEGRAM_CHAT_ID, "text": f"[thursday-live] {msg}"},
                               timeout=5)
             except requests.RequestException:
                 pass
@@ -120,10 +148,116 @@ class ThursdayPaper(Condor):
             usd = (cost + fees_in) * cv * cfg.LOTS
             lines.append(f"{STRATS[name][:1]}: {legs['put'].strike:.0f}P/{legs['call'].strike:.0f}C "
                          f"cost ${usd:.2f}")
-        self.state["last_thu"] = self.ist().date().isoformat()
+        self.state["last_thu"] = self.ist().date().isoformat()   # saved before any live order: never buys twice
         self.save()
         self.notify(f"Paper BUY for {exp:%d %b} 17:30 expiry, BTC {spot:,.0f}, x{cfg.LOTS} each (no real "
                     f"orders): " + "; ".join(lines) + f". C sells at {cfg.TP_MULT:g}x; A and B hold to 17:30.")
+        if cfg.LIVE_LOTS > 0:
+            legs = plan["picks"].get("strangle30_hold")
+            if not legs:
+                self.notify_live(f"No live buy for {exp:%d %b}: no ~{cfg.WING_DELTA_TARGET:.2f}-delta put and call "
+                                 f"quoted.")
+                return
+            try:
+                self.enter_live(legs, exp, spot)
+            except Exception as e:                           # never let a live problem stop the paper tracker
+                log.exception("live entry failed")
+                self.notify_live(f"Live B buy FAILED ({e}). Check Delta for any open B legs.")
+
+    # ----------------------------------------------------------------- live B
+    def enter_live(self, legs, exp, spot):
+        """Buy strategy B's put and call live, LIVE_LOTS each, and hold them to settlement."""
+        cfg = self.cfg
+        lots = cfg.LIVE_LOTS
+        cv = float(self.product(legs["put"].symbol).get("contract_value", 0.001))
+        est = (legs["put"].ask + legs["call"].ask + self.fee(legs["put"].ask, spot)
+               + self.fee(legs["call"].ask, spot)) * cv * lots
+        names = f"{legs['put'].strike:.0f}P/{legs['call'].strike:.0f}C"
+
+        def skip(why):
+            self.notify_live(f"No live buy for {exp:%d %b} ({names}, about ${est:.2f}): {why}. Paper B still recorded.")
+        if not cfg.LIVE_KEY:
+            return skip("no Delta API key on this server")
+        if est > cfg.LIVE_MAX_COST_USD:
+            return skip(f"cost above THU_LIVE_MAX_COST_USD ${cfg.LIVE_MAX_COST_USD:.0f}")
+        try:
+            held = {p.get("product_symbol") for p in (self.c.positions() or []) if float(p.get("size") or 0)}
+            w = self.c.wallet() or []
+        except DeltaAPIError as e:
+            kind = account_problem(e)
+            return skip(f"account check failed ({kind or e})")
+        clash = [legs[k].symbol for k in ("put", "call") if legs[k].symbol in held]
+        if clash:
+            return skip(f"the account already holds {', '.join(clash)} (e.g. the live strangle); "
+                        f"buying it would net against that position")
+        usd = next((x for x in w if x.get("asset_symbol") == "USD"), None) or {}
+        avail = st._f(usd.get("available_balance"))
+        if avail < 1.2 * est:
+            return skip(f"free balance ${avail:.2f} is under 1.2x the cost")
+
+        fills = {}
+        for k in ("put", "call"):
+            px, got = self._work_order(legs[k], "buy", lots)
+            fills[k] = (px, got)
+            if got <= 0:
+                break
+        qty = min(fills.get(k, (0, 0))[1] for k in ("put", "call"))
+        leg_d = {k: {"symbol": legs[k].symbol, "product_id": legs[k].product_id, "strike": legs[k].strike,
+                     "kind": k, "entry": fills[k][0] if k in fills else 0.0} for k in ("put", "call")}
+        for k, (px, got) in fills.items():                   # sell back anything beyond the matched quantity
+            if got > qty:
+                self._close(leg_d[k], "buy", got - qty)
+        if qty <= 0:
+            self.notify_live(f"Live B buy for {exp:%d %b} ({names}) NOT completed: a leg did not fill; anything "
+                             f"filled was sold back. Paper B still recorded.")
+            return
+        cost = leg_d["put"]["entry"] + leg_d["call"]["entry"]
+        fees_in = self.fee(leg_d["put"]["entry"], spot) + self.fee(leg_d["call"]["entry"], spot)
+        self.state["live"] = {"strategy": LIVE_NAME, "entry_ts": self.now(), "expiry": exp.strftime("%Y-%m-%d %H:%M"),
+                              "expiry_ts": exp.timestamp(), "lots": qty, "cv": cv, "spot": spot, "legs": leg_d,
+                              "cost": cost, "fees_in": fees_in, "tp": 0.0, "best": 0.0}
+        self.save()
+        paid = (cost + fees_in) * cv * qty
+        self.notify_live(f"LIVE BUY x{qty}: {names} for {exp:%d %b} 17:30, BTC {spot:,.0f}. Paid "
+                         f"{leg_d['put']['entry']:g} + {leg_d['call']['entry']:g} = {cost:.1f}/BTC, ${paid:.2f} with "
+                         f"fees. Held to settlement; the most it can lose is ${paid:.2f}.")
+
+    def watch_live(self, pos):
+        if self.now() - pos.get("checked", 0) < self.cfg.CHECK_SECONDS:
+            return
+        pos["checked"] = self.now()
+        val, _ = self.value(pos)
+        paid = pos["cost"] + pos["fees_in"]
+        mult = val / paid if paid > 0 else 0
+        if mult > pos.get("best", 0):
+            pos["best"] = round(mult, 3)
+            pos["best_ist"] = self.ist().strftime("%H:%M")
+        self.save()
+
+    def settle_live(self, pos):
+        syms = {l["symbol"] for l in pos["legs"].values()}
+        try:
+            held = {p.get("product_symbol") for p in (self.c.positions() or []) if float(p.get("size") or 0)}
+        except DeltaAPIError as e:
+            self.note("live-settle", f"positions unavailable ({e}); will retry")
+            return
+        if held & syms and self.now() < pos["expiry_ts"] + self.cfg.LIVE_SETTLE_MAX_H * 3600:
+            self.note("live-settle", "live B: expiry passed, Delta still shows the legs; waiting", every_s=600)
+            return
+        S, how = self.settle_price(pos)
+        units = pos["lots"] * pos["cv"]
+        vals = [intrinsic(l["kind"], l["strike"], S) for l in pos["legs"].values()]
+        fees_out = sum(self.fee(v, pos["spot"]) for v in vals)
+        net = (sum(vals) - pos["cost"] - pos["fees_in"] - fees_out) * units
+        self.record(pos, exit_value=sum(vals), settle=S, fees_out=fees_out, net=net,
+                    note=f"settled ({how}); live; best seen {pos.get('best', 0):.2f}x at {pos.get('best_ist', '-')}",
+                    file="thursday_live.csv")
+        self.state["live"] = None
+        self.save()
+        r = [float(x["net_usd"]) for x in self.rows("thursday_live.csv")]
+        self.notify_live(f"SETTLED live B x{pos['lots']} ({pos['legs']['put']['strike']:.0f}P/"
+                         f"{pos['legs']['call']['strike']:.0f}C): BTC {S:,.0f}. Net {net:+.2f} USD. Live B total "
+                         f"{sum(r):+.2f} USD over {len(r)} Thursdays, {sum(v > 0 for v in r)} wins.")
 
     # ---------------------------------------------------------------- watch
     def value(self, pos):
@@ -180,8 +314,8 @@ class ThursdayPaper(Condor):
         self.save()
         return net, S
 
-    def record(self, pos, exit_value, settle, fees_out, net, note):
-        p = Path(self.cfg.DATA_DIR) / "thursday.csv"
+    def record(self, pos, exit_value, settle, fees_out, net, note, file="thursday.csv"):
+        p = Path(self.cfg.DATA_DIR) / file
         new = not p.exists()
         units = pos["lots"] * pos["cv"]
         with p.open("a", newline="") as f:
@@ -195,8 +329,8 @@ class ThursdayPaper(Condor):
                         round(fees_out, 4), round(net, 4),
                         round(net / ((pos["cost"] + pos["fees_in"]) * units), 4), note])
 
-    def rows(self):
-        p = Path(self.cfg.DATA_DIR) / "thursday.csv"
+    def rows(self, file="thursday.csv"):
+        p = Path(self.cfg.DATA_DIR) / file
         if not p.exists():
             return []
         with p.open() as f:
@@ -216,6 +350,12 @@ class ThursdayPaper(Condor):
 
     # ------------------------------------------------------------------ loop
     def step(self):
+        live = self.state.get("live")
+        if live:
+            if self.now() >= live["expiry_ts"] + self.cfg.SETTLE_WAIT_MIN * 60:
+                self.settle_live(live)
+            elif self.now() < live["expiry_ts"]:
+                self.watch_live(live)
         paper = self.state["paper"]
         for name, pos in list(paper.items()):
             if self.now() >= pos["expiry_ts"] + self.cfg.SETTLE_WAIT_MIN * 60:
@@ -246,8 +386,10 @@ class ThursdayPaper(Condor):
         return ""
 
     def run(self):
-        self.notify(f"Thursday paper tracker started (no real orders): every {self.cfg.DAYS} "
-                    f"{self.cfg.ENTRY_IST} IST, x{self.cfg.LOTS} each — " + "; ".join(STRATS.values()) + ".")
+        self.notify(f"Thursday paper tracker started: every {self.cfg.DAYS} {self.cfg.ENTRY_IST} IST, "
+                    f"x{self.cfg.LOTS} each — " + "; ".join(STRATS.values()) + ". " +
+                    (f"Strategy B is also bought LIVE, x{self.cfg.LIVE_LOTS} (cap ${self.cfg.LIVE_MAX_COST_USD:.0f})."
+                     if self.cfg.LIVE_LOTS > 0 else "Live B is off (THU_LIVE_LOTS=0)."))
         while True:
             try:
                 self.step()
@@ -255,9 +397,17 @@ class ThursdayPaper(Condor):
                 log.warning(f"API error: {e}")
             except Exception:
                 log.exception("unexpected error")
-            self.sleep(10 if self.state["paper"] else self.cfg.LOOP_SECONDS)
+            self.sleep(10 if (self.state["paper"] or self.state.get("live")) else self.cfg.LOOP_SECONDS)
 
     def status(self):
+        lv = self.state.get("live")
+        live_line = ""
+        if lv:
+            val, _ = self.value(lv)
+            paid = lv["cost"] + lv["fees_in"]
+            live_line = (f"{LIVE_LABEL}: x{lv['lots']} {lv['legs']['put']['strike']:.0f}P/"
+                         f"{lv['legs']['call']['strike']:.0f}C, worth {val / paid:.2f}x cost now, open P&L "
+                         f"{(val - paid) * lv['lots'] * lv['cv']:+.2f} USD\n")
         if self.state["paper"]:
             out = []
             for name, pos in self.state["paper"].items():
@@ -266,8 +416,8 @@ class ThursdayPaper(Condor):
                 out.append(f"{STRATS[name]}: {pos['legs']['put']['strike']:.0f}P/{pos['legs']['call']['strike']:.0f}C, "
                            f"worth {val / paid:.2f}x cost now (best {pos.get('best', 0):.2f}x), open P&L "
                            f"{(val - paid) * pos['lots'] * pos['cv']:+.2f} USD")
-            return "\n".join(out)
-        return f"Idle: next paper buy on {self.cfg.DAYS} at {self.cfg.ENTRY_IST} IST. " + self.summary_text()
+            return live_line + "\n".join(out)
+        return live_line + f"Idle: next paper buy on {self.cfg.DAYS} at {self.cfg.ENTRY_IST} IST. " + self.summary_text()
 
 
 def main():
@@ -278,7 +428,9 @@ def main():
     a = ap.parse_args()
     cfg = ThursdayConfig
     setup_logging(cfg.DATA_DIR)
-    bot = ThursdayPaper(DeltaClient(env=cfg.DELTA_ENV), cfg)
+    live = cfg.LIVE_LOTS > 0 and cfg.LIVE_KEY
+    bot = ThursdayPaper(DeltaClient(cfg.LIVE_KEY, cfg.LIVE_SECRET, cfg.DELTA_ENV) if live
+                        else DeltaClient(env=cfg.DELTA_ENV), cfg)
     if a.report:
         rows = bot.rows()
         if not rows:
@@ -289,6 +441,10 @@ def main():
             if r:
                 print(f"{lab:40} {len(r):3} Thursdays  total {sum(r):+8.2f} USD  wins {sum(v > 0 for v in r)}  "
                       f"best {max(r):+.2f}  worst {min(r):+.2f}")
+        lr = [float(x["net_usd"]) for x in bot.rows("thursday_live.csv")]
+        if lr:
+            print(f"{LIVE_LABEL:40} {len(lr):3} Thursdays  total {sum(lr):+8.2f} USD  wins {sum(v > 0 for v in lr)}  "
+                  f"best {max(lr):+.2f}  worst {min(lr):+.2f}")
         print()
         print((Path(cfg.DATA_DIR) / "thursday.csv").read_text())
         return
@@ -305,7 +461,9 @@ def main():
             cost = legs["put"].ask + legs["call"].ask
             print(f"  {STRATS[name]:40} {legs['put'].symbol} ask {legs['put'].ask} + {legs['call'].symbol} ask "
                   f"{legs['call'].ask} = {cost:.1f}/BTC (${cost * 0.001 * cfg.LOTS:.2f})")
-        print(f"Today ({bot.ist():%A}) is {'a' if bot.is_day() else 'not a'} paper-trading day.")
+        print(f"Today ({bot.ist():%A}) is {'a' if bot.is_day() else 'not a'} Thursday-tracker day.")
+        print(f"Live B: {'x' + str(cfg.LIVE_LOTS) if cfg.LIVE_LOTS > 0 else 'off'}, cost cap "
+              f"${cfg.LIVE_MAX_COST_USD:.0f}, API key {'present' if cfg.LIVE_KEY else 'MISSING'}.")
         return
     bot.run()
 

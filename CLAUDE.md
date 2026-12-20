@@ -6,7 +6,7 @@ running on Abhineet's AWS Lightsail server (3.106.111.8, user `ubuntu`, code in 
 ## Layout
 - `server/` — the server's `~/btc_bot` code, file for file. `condor.py` is the live nightly strangle
   (service `tppd-condor`). `btc_pnl.py` = P&L calendar page (`tppd-pnl`), `collector.py` = market data
-  recorder (`tppd-collector`), `thursday_paper.py` = paper tracker (`tppd-thursday`), `bias_trader.py` = option-flow bias trade (`tppd-bias`: live Thursdays, paper other nights), `vol_ping.py` = hourly
+  recorder (`tppd-collector`), `thursday_paper.py` = Thursday tracker (`tppd-thursday`: A/B/C on paper, strategy B also live, THU_LIVE_LOTS), `bias_trader.py` = option-flow bias trade (`tppd-bias`: live Thursdays, paper other nights), `vol_ping.py` = hourly
   cron. `bot.py` = the old intraday bot (`tppd-btc`).
 - `deploy/` — systemd units, Caddyfile and the BTC crontab line, as on the server.
 - `paxg/` — the PAXG ladder bot (service `tppd-paxg`, server folder `~/paxg_bot`, own `.env`). Deployed with
@@ -34,4 +34,4 @@ running on Abhineet's AWS Lightsail server (3.106.111.8, user `ubuntu`, code in 
 
 ## Current live settings (owner's .env, not in git)
 Strangle, 200 lots, $180 stop ($0.90/lot), vol switch, dampened entry 22:30–11:30 IST, 10-min dip confirm,
-2% drift exit, skip Thursdays, hot-night skip (`CONDOR_VOL_SKIP_RV`, 24h vol > 50%), Fed-day skip (`CONDOR_FED_SKIP`).
+2% drift exit, skip Thursdays (Thursday instead: live strategy B, 0.30-delta strangle bought and held, THU_LIVE_LOTS=100, from 24 Dec 2026), hot-night skip (`CONDOR_VOL_SKIP_RV`, 24h vol > 50%), Fed-day skip (`CONDOR_FED_SKIP`).
