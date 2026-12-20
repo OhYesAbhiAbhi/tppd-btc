@@ -117,11 +117,11 @@ class FixedStep(unittest.TestCase):
         move(e, ex, 2011.5)                       # sell rests at 2008 -> sim fills at its limit
         self.assertEqual(e.s["ref"], 2008.0)
 
-    def _jump_through_step_2(self, target_from):
+    def _jump_through_step_2(self, min_edge):
         """Cycle 303 in small: the step-2 sell is placed after the price has already jumped past its level."""
         st = Store(":memory:")
         e, ex, _ = engine(store=st)
-        e.p.target_from = target_from
+        e.p.min_edge = min_edge
         e.tick(2000.0)                            # short 1 @2000, sell 3 rests @2008
         ex.on_price(2008.0)                       # sell 3 fills at its level
         ex.on_price(2030.0)                       # the price runs on before the bot looks
@@ -129,22 +129,31 @@ class FixedStep(unittest.TestCase):
         e.tick(2030.0)                            # step 2
         return e, ex, st
 
-    def test_gap_fill_keeps_buy_target_below_the_planned_level(self):
-        e, ex, st = self._jump_through_step_2("planned")
+    def test_gap_fill_caps_buy_target_one_dollar_below_average(self):
+        e, ex, st = self._jump_through_step_2(1.0)
         s = e.s
-        self.assertEqual((s["step"], s["lots"], s["ref"], s["buy_ref"]), (2, 11, 2030.0, 2016.0))
+        self.assertEqual((s["step"], s["lots"], s["ref"]), (2, 11, 2030.0))
         orders = {o["side"]: o for o in ex.open_orders()}
-        self.assertEqual((orders["buy"]["size"], orders["buy"]["limit_price"]), (11, 2008.0))
+        # fill - 8 = 2022 is above the 2021.27 average short; the cap puts the buy at avg - 1
+        self.assertEqual((orders["buy"]["size"], orders["buy"]["limit_price"]), (11, 2020.27))
         self.assertEqual(orders["sell"]["limit_price"], 2038.0)      # next sell still $8 above the real fill
-        move(e, ex, 2008.0)
+        move(e, ex, 2020.27)
         self.assertGreater(st.db.execute("SELECT pnl FROM cycles").fetchone()[0], 0)
 
-    def test_fill_mode_is_the_old_rule_and_can_lose(self):
-        e, ex, st = self._jump_through_step_2("fill")
+    def test_no_cap_is_the_old_rule_and_can_lose(self):
+        e, ex, st = self._jump_through_step_2(0)
         orders = {o["side"]: o for o in ex.open_orders()}
         self.assertEqual(orders["buy"]["limit_price"], 2022.0)
         move(e, ex, 2022.0)
         self.assertLess(st.db.execute("SELECT pnl FROM cycles").fetchone()[0], 0)
+
+    def test_cap_does_not_move_normal_grid_targets(self):
+        e, ex, _ = engine()
+        e.tick(2000.0)
+        for k in range(1, 6):                     # walk up 5 steps on the plain $8 grid
+            move(e, ex, 2000.0 + 8 * k)
+            buy = [o for o in ex.open_orders() if o["side"] == "buy"][0]
+            self.assertEqual(buy["limit_price"], 2000.0 + 8 * (k - 1))
 
     def test_paper_book_survives_restart(self):
         e, ex, clock = engine()

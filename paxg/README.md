@@ -15,11 +15,11 @@ At the last step only the buy rests. **No stop loss, no time exit, loops forever
 
 **Sell fills** → cancel the buy, step up, new pair from that sell's fill price.
 
-**Price jumps through a step (`TARGET_FROM=planned`, default).** If the price has already passed a step's
-level when the bot places that sell, it fills at once at the market price (e.g. 69 lots at 3808.30 instead
-of 3794.50 on 10 Dec). The next sell still goes $8 above that real fill, but the buy-back goes $8 below the
-step's **planned** level (3786.50), not below the fill (3800.30). Below the fill it sat above the average
-short and the cycle closed at a loss (cycle 303, -$0.70). `TARGET_FROM=fill` restores the old rule.
+**Buy target cap (`TARGET_MIN_EDGE=1`, default).** The buy target is the lower of (last sell fill − $8) and
+(average short − $1). It only matters when a step sell fills far above its level because the price jumped
+through it (e.g. 69 lots at 3808.30 instead of 3794.50 on 10 Dec): then fill − $8 sat above the average
+short and the cycle closed at a loss (cycle 303, −$0.70). On the normal $8 grid the cap changes nothing
+until step 10, and there by under $0.03. `TARGET_MIN_EDGE=0` turns it off.
 **Buy fills** → cancel the sell, cycle done, start again (subject to the filter below).
 
 ### Entry filter (optional, OFF by default)

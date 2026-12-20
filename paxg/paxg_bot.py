@@ -58,7 +58,7 @@ def strategy_params(cfg):
     common = dict(ladder=cfg.ladder(), lot_size=cfg.LOT_SIZE, leverage=cfg.LEVERAGE, maker_fee=cfg.MAKER_FEE,
                   taker_fee=cfg.TAKER_FEE, gst=cfg.GST, partial_close_seconds=cfg.PARTIAL_CLOSE_SECONDS,
                   retry_seconds=cfg.ORDER_RETRY_SECONDS, prefix=cfg.CLIENT_ID_PREFIX, use_filter=cfg.HA_FILTER,
-                  target_from=cfg.TARGET_FROM)
+                  min_edge=cfg.TARGET_MIN_EDGE)
     out = []
     if cfg.LIVE_MODE != "off":
         out.append((Params("live8", cfg.LIVE_STEP, cfg.LIVE_TARGET, **common), cfg.LIVE_MODE == "live"))

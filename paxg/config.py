@@ -46,7 +46,7 @@ class Config:
     LIVE_MODE = _get("LIVE_MODE", "live")                 # live = real orders | paper = simulated | off
     LIVE_STEP = _get("LIVE_STEP", 8.0, float)             # sell this far above the last sell fill
     LIVE_TARGET = _get("LIVE_TARGET", 8.0, float)         # buy everything back this far below it
-    TARGET_FROM = _get("TARGET_FROM", "planned")          # planned: below the last sell's planned level; fill: below its fill
+    TARGET_MIN_EDGE = _get("TARGET_MIN_EDGE", 1.0, float)  # fixed steps: buy target never above avg short minus this (0 = off)
     LEVERAGE = _get("LEVERAGE", 100, int)
     LADDER = [int(x) for x in _get("LADDER", DEFAULT_LADDER).split(",")]
     LADDER_MULT = _get("LADDER_MULT", 1, int)             # 2 = every step doubled
@@ -91,8 +91,8 @@ class Config:
         errs = []
         if cls.LIVE_MODE not in ("live", "paper", "off"):
             errs.append("LIVE_MODE must be live, paper or off")
-        if cls.TARGET_FROM not in ("planned", "fill"):
-            errs.append("TARGET_FROM must be planned or fill")
+        if cls.TARGET_MIN_EDGE < 0:
+            errs.append("TARGET_MIN_EDGE must be 0 or more")
         if cls.DELTA_ENV not in ("testnet", "prod"):
             errs.append("DELTA_ENV must be testnet or prod")
         if cls.LIVE_MODE == "live" and not (cls.API_KEY and cls.API_SECRET):
