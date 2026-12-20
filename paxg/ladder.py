@@ -5,6 +5,10 @@ Cycle:
   2. Rest a limit BUY for the whole short at the target and a limit SELL of the next step's lots
      at ref + gap(step).
        target = ref - TARGET            (fixed strategies: from the most recent sell fill)
+                but never above average short - MIN_EDGE (fixed strategies, MIN_EDGE $1 by default): if a
+                sell fills far above its level because the price jumped through it, ref - TARGET can sit
+                above the average short and close the cycle at a loss (live8 cycle 303, 10 Dec 2026).
+                MIN_EDGE = 0 turns the cap off (the rule before Dec 2026).
               = average short - TARGET  (widening strategy)
        gap(step) = STEP * SCALE**step   (SCALE = 1 for fixed steps)
   3. SELL fills -> cancel the buy, ref = that sell's fill price, step + 1, place the next pair.
@@ -38,13 +42,14 @@ from delta_client import DeltaAPIError
 class Params:
     def __init__(self, name, step, target, ladder, scale=1.0, target_mode="ref", lot_size=0.001,
                  leverage=100, maker_fee=0.0001, taker_fee=0.0001, gst=0.18, partial_close_seconds=120,
-                 retry_seconds=60, prefix="pxl", use_filter=True, sweep_seconds=30):
+                 retry_seconds=60, prefix="pxl", use_filter=True, sweep_seconds=30, min_edge=1.0):
         self.name, self.step, self.target, self.ladder = name, step, target, list(ladder)
         self.scale, self.target_mode, self.lot_size, self.leverage = scale, target_mode, lot_size, leverage
         self.maker_fee, self.taker_fee, self.gst = maker_fee, taker_fee, gst
         self.partial_close_seconds, self.retry_seconds = partial_close_seconds, retry_seconds
         self.prefix, self.use_filter = prefix, use_filter
         self.sweep_seconds = sweep_seconds
+        self.min_edge = min_edge
         self.cum = []
         t = 0
         for x in self.ladder:
@@ -87,8 +92,12 @@ class LadderEngine:
         return s["cost"] / s["lots"] if s["lots"] else s["ref"]
 
     def buy_level(self):
-        base = self.avg_price() if self.p.target_mode == "avg" else self.s["ref"]
-        return base - self.p.target
+        if self.p.target_mode == "avg":
+            return self.avg_price() - self.p.target
+        level = self.s["ref"] - self.p.target
+        if self.p.min_edge and self.s["lots"]:
+            level = min(level, self.avg_price() - self.p.min_edge)
+        return level
 
     def sell_level(self):
         return self.s["ref"] + self.gap(self.s["step"])
