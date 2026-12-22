@@ -366,7 +366,7 @@ class TestWideLive(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.cfg = type("C", (bt.BiasConfig,), {"DATA_DIR": self.tmp, "MODE": "live", "TELEGRAM_BOT_TOKEN": "",
                                                 "CHECK_SECONDS": 0, "WIDE_MODE": "live", "API_KEY": "k",
-                                                "WIDE_LOTS": 200, "WIDE_DELTA": 0.10})
+                                                "WIDE_LOTS": 200, "WIDE_DELTA": 0.10, "WIDE_MAX_RV1": 60.0})
         self.clock = [datetime(2026, 10, 21, 22, 31, tzinfo=IST).timestamp()]      # Wednesday night
         self.fx = FakeDelta(sfx="221026")
         self.fx.used = 0.1
@@ -409,6 +409,32 @@ class TestWideLive(unittest.TestCase):
         self.assertEqual(len(self.b.state["wide"]), 1)
         self.assertIsNone(self.b.state["wide_live"])
         self.assertEqual(self.fx.orders, [])
+
+    def test_entry_vol_rule_skips_live_keeps_paper(self):
+        self.b.vols = lambda: (75, 65, 45)                       # last hour 75% > 60%
+        self.b.step()
+        self.assertEqual(len(self.b.state["wide"]), 1)            # paper still recorded
+        self.assertIsNone(self.b.state["wide_live"])
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("last-hour vol 75% is above 60%", self.msgs[-1])
+
+    def test_entry_vol_rule_at_limit_sells(self):
+        self.b.vols = lambda: (60, 65, 45)                       # exactly 60% is allowed
+        self.b.step()
+        self.assertIsNotNone(self.b.state["wide_live"])
+
+    def test_entry_vol_unavailable_skips(self):
+        p = type("L", (), {"strike": 80000.0, "symbol": "P-BTC-80000-221026"})()
+        c = type("L", (), {"strike": 95000.0, "symbol": "C-BTC-95000-221026"})()
+        self.b.wide_live_open(p, c, None, 88000, v1=None)
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("last-hour vol unavailable", self.msgs[-1])
+
+    def test_entry_vol_rule_off_with_zero(self):
+        self.cfg.WIDE_MAX_RV1 = 0
+        self.b.vols = lambda: (90, 65, 45)
+        self.b.step()
+        self.assertIsNotNone(self.b.state["wide_live"])
 
     def test_no_key_no_orders(self):
         self.cfg.API_KEY = ""

@@ -6,7 +6,7 @@ running on Abhineet's AWS Lightsail server (3.106.111.8, user `ubuntu`, code in 
 ## Layout
 - `server/` — the server's `~/btc_bot` code, file for file. `condor.py` is the live nightly strangle
   (service `tppd-condor`). `btc_pnl.py` = P&L calendar page (`tppd-pnl`), `collector.py` = market data
-  recorder (`tppd-collector`), `thursday_paper.py` = Thursday tracker (`tppd-thursday`: A/B/C on paper, strategy B also live, THU_LIVE_LOTS), `bias_trader.py` = option-flow bias trade (`tppd-bias`: live Thursdays, paper other nights; also the wide 0.10-delta strangle on skipped nights, LIVE from 22 Dec 2026 with BIAS_WIDE_MODE=live, 200 lots, stop at 1x premium), `vol_ping.py` = hourly
+  recorder (`tppd-collector`), `thursday_paper.py` = Thursday tracker (`tppd-thursday`: A/B/C on paper, strategy B also live, THU_LIVE_LOTS), `bias_trader.py` = option-flow bias trade (`tppd-bias`: live Thursdays, paper other nights; also the wide 0.10-delta strangle on skipped nights, LIVE from 22 Dec 2026 with BIAS_WIDE_MODE=live, 200 lots, stop at 1x premium, live only if last-hour vol <= 60% (BIAS_WIDE_MAX_RV1)), `vol_ping.py` = hourly
   cron. `bot.py` = the old intraday bot (`tppd-btc`).
 - `deploy/` — systemd units, Caddyfile and the BTC crontab line, as on the server.
 - `paxg/` — the PAXG ladder bot (service `tppd-paxg`, server folder `~/paxg_bot`, own `.env`). Deployed with
