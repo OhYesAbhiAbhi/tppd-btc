@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.cfg = type("C", (bt.BiasConfig,), {"DATA_DIR": self.tmp, "MODE": self.mode, "TELEGRAM_BOT_TOKEN": "",
-                                                "LOTS": 50, "CHECK_SECONDS": 0})
+                                                "LOTS": 50, "CHECK_SECONDS": 0, "WIDE_MODE": "paper"})
         self.clock = [THU]
         self.fx = FakeFut()
         self.msgs = []
@@ -357,6 +357,149 @@ class TestWidePaper(Base):
         self.cfg.WIDE = False
         self.b.step()
         self.assertEqual(self.b.state["wide"], [])
+
+
+class TestWideLive(unittest.TestCase):
+    """Live wide strangle against the options fake used by the strangle tests."""
+    def setUp(self):
+        from test_condor import FakeDelta
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = type("C", (bt.BiasConfig,), {"DATA_DIR": self.tmp, "MODE": "live", "TELEGRAM_BOT_TOKEN": "",
+                                                "CHECK_SECONDS": 0, "WIDE_MODE": "live", "API_KEY": "k",
+                                                "WIDE_LOTS": 200, "WIDE_DELTA": 0.10})
+        self.clock = [datetime(2026, 10, 21, 22, 31, tzinfo=IST).timestamp()]      # Wednesday night
+        self.fx = FakeDelta(sfx="221026")
+        self.fx.used = 0.1
+        self.msgs = []
+        self.b = self.make()
+
+    def make(self):
+        b = bt.BiasTrader(self.fx, self.cfg, now_fn=lambda: self.clock[0], sleep_fn=lambda s: None)
+        b.notify = lambda m: self.msgs.append(m)
+        b.deribit_put_share = lambda: (0.5, 1800.0)                 # no bias signal
+        b.st_dir, b.crowd, b.taker_share = (lambda: -1), (lambda: 1.0), (lambda: 0.5)
+        b.vols, b.oi_change_1h, b.rsi15 = (lambda: (58, 65, 45)), (lambda: 0.0), (lambda: 50.0)
+        b.opt_settle = lambda sym: self.fx.settlement
+        return b
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def live_rows(self):
+        with open(f"{self.tmp}/wide_live.csv") as f:
+            return list(csv.DictReader(f))
+
+    def held(self):
+        return {p["product_symbol"]: p["size"] for p in self.fx.positions()}
+
+    def test_sells_same_legs_live_and_keeps_paper(self):
+        self.b.step()
+        paper = self.b.state["wide"][0]
+        lv = self.b.state["wide_live"]
+        self.assertIsNotNone(lv)
+        self.assertEqual(lv["legs"]["put"]["symbol"], paper["put"]["symbol"])
+        self.assertEqual(lv["legs"]["call"]["symbol"], paper["call"]["symbol"])
+        self.assertEqual(self.held(), {paper["put"]["symbol"]: -200, paper["call"]["symbol"]: -200})
+        self.assertTrue(all(o["side"] == "sell" for o in self.fx.orders))
+        self.assertIn("LIVE wide strangle x200", self.msgs[-1])
+
+    def test_paper_mode_sends_no_orders(self):
+        self.cfg.WIDE_MODE = "paper"
+        self.b.step()
+        self.assertEqual(len(self.b.state["wide"]), 1)
+        self.assertIsNone(self.b.state["wide_live"])
+        self.assertEqual(self.fx.orders, [])
+
+    def test_no_key_no_orders(self):
+        self.cfg.API_KEY = ""
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("no Delta API key", self.msgs[-1])
+
+    def test_clash_with_held_symbol_skips(self):
+        self.b.step()                                              # learn tonight's legs, then reset
+        sym = self.b.state["wide_live"]["legs"]["put"]["symbol"]
+        self.tearDown(); self.setUp()
+        self.fx.pos[sym] = -200                                    # e.g. the live strangle is short it
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertEqual(self.fx.pos[sym], -200)
+        self.assertIn("already holds", self.msgs[-1])
+
+    def test_margin_too_high_skips(self):
+        self.fx.used = 0.6
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("margin in use 60%", self.msgs[-1])
+
+    def test_one_leg_unfilled_buys_other_back(self):
+        self.b.step()
+        call = self.b.state["wide_live"]["legs"]["call"]["symbol"]
+        self.tearDown(); self.setUp()
+        self.fx.never_fill.add(call)
+        self.b.step()
+        self.assertIsNone(self.b.state["wide_live"])
+        self.assertEqual(self.fx.positions(), [])
+        self.assertIn("NOT opened", self.msgs[-1])
+
+    def test_not_on_calm_night(self):
+        self.b.vols = lambda: (20, 25, 35)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+
+    def test_stop_needs_two_readings_then_buys_back(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        c = self.fx._c(lv["legs"]["call"]["symbol"])
+        c["quotes"]["best_ask"] = str(round((lv["credit"] * 2.5), 1))  # loss well past the premium
+        n = len(self.fx.orders)
+        self.clock[0] += 60
+        self.b.step()
+        self.assertIsNotNone(self.b.state["wide_live"])           # first reading: confirm only
+        self.assertEqual(len(self.fx.orders), n)
+        self.clock[0] += 30
+        self.b.step()
+        self.assertIsNone(self.b.state["wide_live"])
+        self.assertEqual(self.fx.positions(), [])
+        self.assertTrue(all(o.get("reduce_only") for o in self.fx.orders[n:]))
+        r = self.live_rows()[0]
+        self.assertTrue(r["note"].startswith("stopped at"))
+        self.assertLess(float(r["net_usd"]), 0)
+
+    def test_one_bad_reading_does_not_stop(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        c = self.fx._c(lv["legs"]["call"]["symbol"])
+        good = c["quotes"]["best_ask"]
+        c["quotes"]["best_ask"] = "99999"
+        self.clock[0] += 60
+        self.b.step()
+        c["quotes"]["best_ask"] = good
+        self.clock[0] += 30
+        self.b.step()
+        self.assertIsNotNone(self.b.state["wide_live"])
+        self.assertEqual(self.b.state["wide_live"]["below"], 0)
+
+    def test_waits_for_delta_then_settles_for_full_premium(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        self.clock[0] = datetime(2026, 10, 22, 17, 41, tzinfo=IST).timestamp()
+        self.fx.settlement = 82000.0
+        self.b.step()
+        self.assertIsNotNone(self.b.state["wide_live"])           # Delta still shows the legs
+        self.fx.pos.clear()
+        self.clock[0] += 60
+        self.b.step()
+        self.assertIsNone(self.b.state["wide_live"])
+        r = self.live_rows()[0]
+        self.assertEqual(r["note"], "exchange settlement price")
+        expect = (lv["credit"] - lv["fees_in"]) * 0.2
+        self.assertAlmostEqual(float(r["net_usd"]), expect, places=3)
+
+    def test_restart_keeps_live_position(self):
+        self.b.step()
+        b2 = self.make()
+        self.assertEqual(b2.state["wide_live"]["lots"], 200)
 
 
 class TestHelpers(unittest.TestCase):

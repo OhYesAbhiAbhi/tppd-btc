@@ -29,6 +29,16 @@ Delta's REAL best bids, BIAS_WIDE_LOTS (200) lots. Every 5 min it marks the cost
 asks (plus fees); if the loss reaches the premium collected (BIAS_WIDE_STOP x credit) it records a stop, else it
 settles at Delta's settlement price. No orders are ever sent for this. Results in data_bias/wide.csv.
 
+LIVE wide strangle (from 22 Dec 2026, after 29 paper nights at real Delta quotes: +$160.36): with
+BIAS_WIDE_MODE=live (default) the same two legs are also SOLD on Delta, BIAS_WIDE_LOTS each (200), at the same
+moment. Skipped (Telegram line, paper still recorded) when: no API key; the account already holds either symbol
+(e.g. the live strangle or live B); margin in use above BIAS_WIDE_MAX_MARGIN (50%); account check error. If only
+one leg fills it is bought back. Every BIAS_CHECK_SECONDS it marks both legs at Delta's asks; when the loss
+reaches BIAS_WIDE_STOP x the premium actually received, on 2 readings in a row, it buys both back (IOC at ask,
++2%, +4%, then market, reduce-only: the live strangle's closing routine). Otherwise Delta settles them; it
+waits until Delta no longer shows the legs. Results: data_bias/wide_live.csv (counted on the P&L page as
+"Wide strangle (live)"). BIAS_WIDE_MODE=paper turns live off.
+
     python bias_trader.py            # run forever (service tppd-bias)
     python bias_trader.py --once     # readings and what it would do right now (never trades)
     python bias_trader.py --report   # results: live and paper, by filter
@@ -79,12 +89,16 @@ class BiasConfig:
     WIDE_DELTA = _env("BIAS_WIDE_DELTA", 0.10, float)
     WIDE_LOTS = _env("BIAS_WIDE_LOTS", 200, int)
     WIDE_STOP = _env("BIAS_WIDE_STOP", 1.0, float)          # stop when the loss reaches this x the credit
+    WIDE_MODE = _env("BIAS_WIDE_MODE", "live")              # live: also sell the legs on Delta; paper: record only
+    WIDE_MAX_MARGIN = _env("BIAS_WIDE_MAX_MARGIN", 0.50, float)  # no live sale if margin in use is above this
     DERIBIT = "https://www.deribit.com/api/v2/public/"
     BINANCE = "https://fapi.binance.com"
 
 
 COLS = ["night", "day", "mode", "side", "lots", "entry_ist", "entry_px", "put_share", "crowd_ls", "spot_flow",
         "crowd_ok", "not_spent", "calm", "tp_pct", "sl_pct", "exit_ist", "exit_px", "reason", "net_usd"]
+WIDE_LIVE_COLS = ["mode", "style", "entry_ist", "expiry", "exit_ist", "lots", "put", "call", "put_fill", "call_fill",
+                  "credit_usd", "net_usd", "note"]
 WIDE_COLS = ["night", "day", "expiry", "lots", "spot", "put", "call", "put_bid", "call_bid", "put_bid_iv",
              "call_bid_iv", "credit_usd", "v1", "v6", "v24", "exit_ist", "reason", "settle", "net_usd"]
 MON = {m: i for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV",
@@ -163,7 +177,10 @@ class BiasTrader:
         self.state = (json.loads(self.state_path.read_text()) if self.state_path.exists()
                       else {"last_night": None, "open": []})
         self.state.setdefault("wide", [])
+        self.state.setdefault("wide_live", None)
         self.wide_path = self.dir / "wide.csv"
+        self.wide_live_path = self.dir / "wide_live.csv"
+        self._wh = None
         self.pid = None
 
     # ------------------------------------------------------------- basics
@@ -476,6 +493,152 @@ class BiasTrader:
         self.notify(f"PAPER wide strangle (skipped night): sold put {p.strike:.0f} @ {p.bid:.1f} + call {c.strike:.0f} @ "
                     f"{c.bid:.1f} at Delta's real bids, x{cfg.WIDE_LOTS} = ${credit * u:.2f} premium. Stop if the loss "
                     f"reaches the premium; else held to {exp:%d %b %H:%M}. No orders.")
+        if (cfg.WIDE_MODE or "").strip().lower() == "live" and not self.state.get("wide_live"):
+            try:
+                self.wide_live_open(p, c, exp, spot)
+            except Exception as e:                                   # never let a live problem stop the paper record
+                log.exception("live wide open failed")
+                self.notify(f"LIVE wide strangle FAILED ({e}). Check Delta for any open wide legs.")
+
+    # -------------------------------------------------- live wide strangle
+    def wide_helper(self):
+        """A Condor object used only for its tested order routines (_work_order, _close)."""
+        if self._wh is None:
+            hcfg = type("WideCfg", (CondorConfig,), {"DATA_DIR": str(self.dir / "wide_helper"), "MODE": "live",
+                                                     "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""})
+            self._wh = cd.Condor(self.c, hcfg, now_fn=self.now, sleep_fn=self.sleep)
+            self._wh.notify = self.notify
+        return self._wh
+
+    def held_symbols(self):
+        return {p.get("product_symbol") for p in (self.c.positions() or []) if float(p.get("size") or 0)}
+
+    def wide_live_open(self, p, c, exp, spot):
+        cfg = self.cfg
+        lots = cfg.WIDE_LOTS
+        names = f"{p.strike:.0f}P/{c.strike:.0f}C"
+
+        def skip(why):
+            self.notify(f"No LIVE wide strangle tonight ({names}): {why}. Paper still recorded.")
+        if not cfg.API_KEY:
+            return skip("no Delta API key on this server")
+        try:
+            held = self.held_symbols()
+            w = self.c.wallet() or []
+        except Exception as e:
+            return skip(f"account check failed ({e})")
+        clash = [x.symbol for x in (p, c) if x.symbol in held]
+        if clash:
+            return skip(f"the account already holds {', '.join(clash)}")
+        usd = next((x for x in w if x.get("asset_symbol") == "USD"), None) or {}
+        bal, avail = cd.st._f(usd.get("balance")), cd.st._f(usd.get("available_balance"))
+        if bal <= 0:
+            return skip("wallet balance unavailable")
+        used = 1 - avail / bal
+        if used > cfg.WIDE_MAX_MARGIN:
+            return skip(f"margin in use {used:.0%} > {cfg.WIDE_MAX_MARGIN:.0%}")
+        h = self.wide_helper()
+        fills = {}
+        for k, cand in (("put", p), ("call", c)):
+            px, got = h._work_order(cand, "sell", lots)
+            fills[k] = (px, got)
+            if got <= 0:
+                break
+        qty = min(fills.get(k, (0, 0))[1] for k in ("put", "call"))
+        legs = {k: {"symbol": x.symbol, "product_id": x.product_id, "strike": x.strike, "kind": k,
+                    "entry": fills[k][0] if k in fills else 0.0} for k, x in (("put", p), ("call", c))}
+        for k, (px, got) in fills.items():                           # buy back anything beyond the matched size
+            if got > qty:
+                h._close(legs[k], "sell", got - qty)
+        if qty <= 0:
+            self.notify(f"LIVE wide strangle ({names}) NOT opened: a leg did not fill; anything filled was bought "
+                        f"back. Paper still recorded.")
+            return
+        credit = legs["put"]["entry"] + legs["call"]["entry"]
+        fees_in = self.ofee(legs["put"]["entry"], spot) + self.ofee(legs["call"]["entry"], spot)
+        self.state["wide_live"] = {"night": self.ist().date().isoformat(), "entry_ts": self.now(), "spot": spot,
+                                   "expiry_ts": exp.timestamp(), "expiry": exp.strftime("%Y-%m-%d %H:%M"),
+                                   "lots": qty, "legs": legs, "credit": credit, "fees_in": fees_in, "below": 0}
+        self.save()
+        u = qty * 0.001
+        self.notify(f"LIVE wide strangle x{qty}: sold {names} at {legs['put']['entry']:g} + {legs['call']['entry']:g} = "
+                    f"${credit * u:.2f} premium (expiry {exp:%d %b %H:%M}). Buys both back if the loss reaches "
+                    f"${cfg.WIDE_STOP * credit * u:.2f}; otherwise held to settlement.")
+
+    def wide_live_manage(self, pos):
+        cfg = self.cfg
+        u = pos["lots"] * 0.001
+        if self.now() >= pos["expiry_ts"] + 10 * 60:
+            syms = {l["symbol"] for l in pos["legs"].values()}
+            try:
+                held = self.held_symbols()
+            except Exception as e:
+                log.warning(f"wide live: positions unavailable ({e})")
+                return
+            if held & syms and self.now() < pos["expiry_ts"] + 3 * 3600:
+                return                                               # Delta hasn't settled them yet
+            S = None
+            try:
+                S = self.opt_settle(pos["legs"]["put"]["symbol"])
+            except Exception:
+                pass
+            if S is None:
+                try:
+                    S = self.price()
+                except Exception:
+                    return
+            iv = max(pos["legs"]["put"]["strike"] - S, 0) + max(S - pos["legs"]["call"]["strike"], 0)
+            net = (pos["credit"] - iv - pos["fees_in"] - self.ofee(iv, pos["spot"])) * u
+            return self.wide_live_close(pos, "exchange settlement price", net, settle=S)
+        if self.now() >= pos["expiry_ts"]:
+            return
+        try:
+            _, pa = self.opt_quote(pos["legs"]["put"]["symbol"])
+            _, ca = self.opt_quote(pos["legs"]["call"]["symbol"])
+        except Exception as e:
+            log.warning(f"wide live mark failed: {e}")
+            return
+        if pa <= 0 or ca <= 0:
+            return
+        pnl = (pos["credit"] - pa - ca - pos["fees_in"] - self.ofee(pa, pos["spot"]) - self.ofee(ca, pos["spot"])) * u
+        if pnl > -cfg.WIDE_STOP * pos["credit"] * u:
+            if pos.get("below"):
+                pos["below"] = 0
+                self.save()
+            return
+        pos["below"] = pos.get("below", 0) + 1
+        self.save()
+        if pos["below"] < 2:
+            return
+        h = self.wide_helper()
+        exits, left = {}, 0
+        for k, l in pos["legs"].items():
+            px, got, rem = h._close(l, "sell", pos["lots"])
+            exits[k] = px if got else (pa if k == "put" else ca)
+            left += rem
+        paid = sum(exits.values())
+        fees_out = sum(self.ofee(x, pos["spot"]) for x in exits.values())
+        net = (pos["credit"] - paid - pos["fees_in"] - fees_out) * u
+        note = f"stopped at {self.ist():%H:%M}" + (f"; {left} lots NOT closed" if left else "")
+        self.wide_live_close(pos, note, net)
+
+    def wide_live_close(self, pos, note, net, settle=None):
+        new = not self.wide_live_path.exists()
+        with self.wide_live_path.open("a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(WIDE_LIVE_COLS)
+            w.writerow(["live", "wide", datetime.fromtimestamp(pos["entry_ts"], IST).strftime("%Y-%m-%d %H:%M"),
+                        pos["expiry"], self.ist().strftime("%Y-%m-%d %H:%M"), pos["lots"], pos["legs"]["put"]["strike"],
+                        pos["legs"]["call"]["strike"], pos["legs"]["put"]["entry"], pos["legs"]["call"]["entry"],
+                        round(pos["credit"] * pos["lots"] * 0.001, 2), round(net, 4), note])
+        self.state["wide_live"] = None
+        self.save()
+        with self.wide_live_path.open() as f:
+            tot = [float(r["net_usd"]) for r in csv.DictReader(f)]
+        self.notify(f"LIVE wide strangle {pos['night']} closed: {note}"
+                    + (f" (BTC {settle:,.0f})" if settle else "") + f". Net {net:+.2f} USD. "
+                    f"Live wide total: {len(tot)} nights, {sum(tot):+.2f} USD.")
 
     def wide_manage(self, pos):
         u = pos["lots"] * 0.001
@@ -537,6 +700,11 @@ class BiasTrader:
                 self.wide_manage(pos)
             except Exception:
                 log.exception("wide paper error")
+        if self.state.get("wide_live"):
+            try:
+                self.wide_live_manage(self.state["wide_live"])
+            except Exception:
+                log.exception("wide live error")
         night = self.ist().date().isoformat()
         if not self.in_window() or self.state.get("last_night") == night:
             return
@@ -556,7 +724,9 @@ class BiasTrader:
 
     def run(self):
         self.notify(f"Bias trader started ({self.cfg.MODE}; live on {self.cfg.LIVE_DAYS} with crowd filter, "
-                    f"{self.cfg.LOTS} lots; paper on other nights). Check at {self.cfg.ENTRY_IST} IST.")
+                    f"{self.cfg.LOTS} lots; paper on other nights). Check at {self.cfg.ENTRY_IST} IST. Wide strangle on "
+                    f"skipped nights: {'LIVE' if (self.cfg.WIDE_MODE or '').lower() == 'live' else 'paper only'}, "
+                    f"x{self.cfg.WIDE_LOTS}, stop at {self.cfg.WIDE_STOP:g}x premium.")
         while True:
             try:
                 self.step()
@@ -587,6 +757,14 @@ def main():
             with bot.wide_path.open() as f:
                 w = [float(r["net_usd"]) for r in csv.DictReader(f)]
             print(f"{'wide strangle':18s} {len(w):3d} nights  {sum(w):+9.2f} USD (paper, real Delta bids/asks)")
+        if bot.wide_live_path.exists():
+            with bot.wide_live_path.open() as f:
+                w = [float(r["net_usd"]) for r in csv.DictReader(f)]
+            print(f"{'wide strangle':18s} {len(w):3d} nights  {sum(w):+9.2f} USD (LIVE fills)")
+        if bot.state.get("wide_live"):
+            lv = bot.state["wide_live"]
+            print(f"Open LIVE wide strangle: x{lv['lots']} {lv['legs']['put']['strike']:.0f}P/{lv['legs']['call']['strike']:.0f}C "
+                  f"for {lv['expiry']}, premium ${lv['credit'] * lv['lots'] * 0.001:.2f}")
         return
     if a.once:
         r = bot.readings()

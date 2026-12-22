@@ -45,6 +45,16 @@ class T(unittest.TestCase):
             w.writerow(["strangle30_live", "2026-12-24 00:00", "2026-12-24 17:30", 100, 46000, 49000, 47500, 560, 1,
                         "2026-12-24 17:40", 2000, 51000, 0.5, "143.5", "2.5", "settled (exchange settlement); live"])
         os.environ.update(BTC_PNL_THU_LIVE=thul)
+        wl = os.path.join(cls.d, "wide_live.csv")
+        with open(wl, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["mode", "style", "entry_ist", "expiry", "exit_ist", "lots", "put", "call", "put_fill", "call_fill",
+                        "credit_usd", "net_usd", "note"])
+            w.writerow(["live", "wide", "2026-12-22 22:31", "2026-12-23 17:30", "2026-12-23 17:41", 200, 80000, 90000,
+                        60, 55, 23.0, "21.25", "exchange settlement price"])
+            w.writerow(["live", "wide", "2026-12-28 22:31", "2026-12-29 17:30", "2026-12-29 02:10", 200, 80000, 90000,
+                        60, 55, 23.0, "-24.5", "stopped at 02:10"])
+        os.environ.update(BTC_PNL_WIDE_LIVE=wl)
         os.environ.update(BTC_PNL_LIVE=live, BTC_PNL_THU=thu, BTC_PNL_REENTRY=os.path.join(cls.d, "none.csv"), BTC_PNL_MANUAL=os.path.join(cls.d, "manual", "trades.csv"),
                           BTC_PNL_STATE=os.path.join(cls.d, "none.json"), BTC_PNL_KEY="secretkey123", BTC_PNL_PORT="18095")
         import btc_pnl
@@ -130,6 +140,15 @@ class T(unittest.TestCase):
         self.assertIn("<td>Thu B 0.30 strangle (live)</td><td class=\"r\">1</td>", h)   # in the month table, counted
         rows = [r for r in self.m.load() if r["label"].startswith("Thu B 0.30 strangle (live)")]
         self.assertTrue(rows and rows[0]["live"])
+
+    def test_wide_live_counted(self):
+        now = datetime(2026, 12, 30, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+        h = self.m.page((2026, 12), "secretkey123", now)
+        self.assertIn("<td>Wide strangle (live)</td><td class=\"r\">2</td>", h)
+        rows = [r for r in self.m.load() if r["label"] == "Wide strangle (live)"]
+        self.assertEqual(sorted(str(r["day"]) for r in rows), ["2026-12-23", "2026-12-29"])
+        self.assertTrue(all(r["live"] for r in rows))
+        self.assertEqual(sorted(r["how"] for r in rows), ["Full", "Stop"])
 
     def test_server_key(self):
         srv = self.m.ThreadingHTTPServer(("127.0.0.1", 18095), self.m.H)
