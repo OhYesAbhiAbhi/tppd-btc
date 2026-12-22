@@ -20,6 +20,13 @@ short that strike - buying it would net against the strangle); the wallet's free
 If only one leg fills, it sells that leg back. Results: data_thursday/thursday_live.csv (counted on the P&L
 page as "Thu B 0.30 strangle (live)"), Telegram tag [thursday-live].
 
+CRASH FILTER (from 20 Dec 2026, btc-live-b-oi-filter-2026-12-20): live B buys only when, at entry, BTC's 24 h
+realised vol is above THU_LIVE_MIN_RV24 (40%) AND Binance BTCUSDT open interest rose at least THU_LIVE_MIN_OI24
+(1.5%) over the last 24 h (new leveraged positions building in a volatile market). Backtest, Wednesday nights
+Nov 2024 - Dec 2026, 100 lots: 21 buys, +$1,160, both years positive, worst stretch -$284 (every Wednesday:
+-$2,427). If either reading is unavailable, no live buy. Every night's readings go to
+data_thursday/thursday_filter.csv. Set THU_LIVE_MIN_RV24=0 and THU_LIVE_MIN_OI24=-100 to buy every week.
+
     python thursday_paper.py            # run forever (service tppd-thursday)
     python thursday_paper.py --report   # paper results by strategy
     python thursday_paper.py --status   # what it is doing now
@@ -60,6 +67,9 @@ class ThursdayConfig(CondorConfig):
     LIVE_KEY = CondorConfig.API_KEY                   # the owner's Delta key (paper parts never use it)
     LIVE_SECRET = CondorConfig.API_SECRET
     LIVE_SETTLE_MAX_H = 3                             # stop waiting for Delta to settle after this many hours
+    LIVE_MIN_RV24 = _env("THU_LIVE_MIN_RV24", 40.0, float)   # live B only if BTC 24 h realised vol (%) is above this
+    LIVE_MIN_OI24 = _env("THU_LIVE_MIN_OI24", 1.5, float)    # ... and Binance OI rose at least this % over 24 h
+    BINANCE = _env("THU_BINANCE", "https://fapi.binance.com")
 
 
 STRATS = {"straddle_hold": "A: ATM straddle, hold to 17:30",
@@ -158,6 +168,10 @@ class ThursdayPaper(Condor):
                 self.notify_live(f"No live buy for {exp:%d %b}: no ~{cfg.WING_DELTA_TARGET:.2f}-delta put and call "
                                  f"quoted.")
                 return
+            ok, why = self.crash_filter()
+            if not ok:
+                self.notify_live(f"No live buy for {exp:%d %b}: {why}. Paper B still recorded.")
+                return
             try:
                 self.enter_live(legs, exp, spot)
             except Exception as e:                           # never let a live problem stop the paper tracker
@@ -165,6 +179,48 @@ class ThursdayPaper(Condor):
                 self.notify_live(f"Live B buy FAILED ({e}). Check Delta for any open B legs.")
 
     # ----------------------------------------------------------------- live B
+    def oi_change_24h(self):
+        """% change of Binance BTCUSDT open interest over the last 24 h (hourly points)."""
+        r = requests.get(f"{self.cfg.BINANCE}/futures/data/openInterestHist?symbol=BTCUSDT&period=1h&limit=25",
+                         timeout=20, headers={"User-Agent": "tppd-thursday/1.0"})
+        r.raise_for_status()
+        pts = r.json()
+        return (float(pts[-1]["sumOpenInterest"]) / float(pts[0]["sumOpenInterest"]) - 1) * 100
+
+    def filter_readings(self):
+        """(24 h realised vol %, 24 h OI change %); None for a reading that can't be fetched."""
+        try:
+            rv = self.realised_vol(1440)
+        except Exception:
+            rv = None
+        try:
+            oi = self.oi_change_24h()
+        except Exception as e:
+            log.warning(f"OI reading failed: {e}")
+            oi = None
+        return rv, oi
+
+    def crash_filter(self):
+        """(buy?, reason). Logs every night's readings to thursday_filter.csv."""
+        cfg = self.cfg
+        rv, oi = self.filter_readings()
+        if rv is None or oi is None:
+            ok, why = False, f"filter reading unavailable (24h vol {rv}, OI change {oi})"
+        elif rv <= cfg.LIVE_MIN_RV24 or oi < cfg.LIVE_MIN_OI24:
+            ok, why = False, (f"crash filter not met: 24h vol {rv:.0f}% (needs >{cfg.LIVE_MIN_RV24:g}%), OI 24h "
+                              f"{oi:+.2f}% (needs >={cfg.LIVE_MIN_OI24:+g}%)")
+        else:
+            ok, why = True, f"crash filter met: 24h vol {rv:.0f}%, OI 24h {oi:+.2f}%"
+        p = Path(cfg.DATA_DIR) / "thursday_filter.csv"
+        new = not p.exists()
+        with p.open("a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(["entry_ist", "rv24", "oi24", "buy", "reason"])
+            w.writerow([self.ist().strftime("%Y-%m-%d %H:%M"), "" if rv is None else round(rv, 1),
+                        "" if oi is None else round(oi, 3), int(ok), why])
+        return ok, why
+
     def enter_live(self, legs, exp, spot):
         """Buy strategy B's put and call live, LIVE_LOTS each, and hold them to settlement."""
         cfg = self.cfg
@@ -388,7 +444,8 @@ class ThursdayPaper(Condor):
     def run(self):
         self.notify(f"Thursday paper tracker started: every {self.cfg.DAYS} {self.cfg.ENTRY_IST} IST, "
                     f"x{self.cfg.LOTS} each — " + "; ".join(STRATS.values()) + ". " +
-                    (f"Strategy B is also bought LIVE, x{self.cfg.LIVE_LOTS} (cap ${self.cfg.LIVE_MAX_COST_USD:.0f})."
+                    (f"Strategy B is also bought LIVE, x{self.cfg.LIVE_LOTS} (cap ${self.cfg.LIVE_MAX_COST_USD:.0f}), only when "
+                     f"24h vol > {self.cfg.LIVE_MIN_RV24:g}% and Binance OI 24h >= {self.cfg.LIVE_MIN_OI24:+g}%."
                      if self.cfg.LIVE_LOTS > 0 else "Live B is off (THU_LIVE_LOTS=0)."))
         while True:
             try:
@@ -462,6 +519,11 @@ def main():
             print(f"  {STRATS[name]:40} {legs['put'].symbol} ask {legs['put'].ask} + {legs['call'].symbol} ask "
                   f"{legs['call'].ask} = {cost:.1f}/BTC (${cost * 0.001 * cfg.LOTS:.2f})")
         print(f"Today ({bot.ist():%A}) is {'a' if bot.is_day() else 'not a'} Thursday-tracker day.")
+        rv, oi = bot.filter_readings()
+        met = rv is not None and oi is not None and rv > cfg.LIVE_MIN_RV24 and oi >= cfg.LIVE_MIN_OI24
+        print(f"Crash filter now: 24h vol {'n/a' if rv is None else f'{rv:.0f}%'} (needs >{cfg.LIVE_MIN_RV24:g}%), "
+              f"Binance OI 24h {'n/a' if oi is None else f'{oi:+.2f}%'} (needs >={cfg.LIVE_MIN_OI24:+g}%) -> "
+              f"{'WOULD BUY live B' if met else 'no live buy'}.")
         print(f"Live B: {'x' + str(cfg.LIVE_LOTS) if cfg.LIVE_LOTS > 0 else 'off'}, cost cap "
               f"${cfg.LIVE_MAX_COST_USD:.0f}, API key {'present' if cfg.LIVE_KEY else 'MISSING'}.")
         return
