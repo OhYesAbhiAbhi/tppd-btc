@@ -38,6 +38,10 @@ reaches BIAS_WIDE_STOP x the premium actually received, on 2 readings in a row, 
 +2%, +4%, then market, reduce-only: the live strangle's closing routine). Otherwise Delta settles them; it
 waits until Delta no longer shows the legs. Results: data_bias/wide_live.csv (counted on the P&L page as
 "Wide strangle (live)"). BIAS_WIDE_MODE=paper turns live off.
+Entry-vol rule (22 Dec 2026, btc-wide-strangle-improvements): no live sale when BTC's last-hour realised vol at
+entry is above BIAS_WIDE_MAX_RV1 (60%) or unavailable; paper still records the night. In the 27 real paper
+nights all 10 stops opened above 60%; over 2 years it lifted the per-night result and halved the worst run.
+BIAS_WIDE_MAX_RV1=0 turns the rule off.
 
     python bias_trader.py            # run forever (service tppd-bias)
     python bias_trader.py --once     # readings and what it would do right now (never trades)
@@ -91,6 +95,7 @@ class BiasConfig:
     WIDE_STOP = _env("BIAS_WIDE_STOP", 1.0, float)          # stop when the loss reaches this x the credit
     WIDE_MODE = _env("BIAS_WIDE_MODE", "live")              # live: also sell the legs on Delta; paper: record only
     WIDE_MAX_MARGIN = _env("BIAS_WIDE_MAX_MARGIN", 0.50, float)  # no live sale if margin in use is above this
+    WIDE_MAX_RV1 = _env("BIAS_WIDE_MAX_RV1", 60.0, float)    # no live sale if BTC's last-hour realised vol (%) is above this
     DERIBIT = "https://www.deribit.com/api/v2/public/"
     BINANCE = "https://fapi.binance.com"
 
@@ -495,7 +500,7 @@ class BiasTrader:
                     f"reaches the premium; else held to {exp:%d %b %H:%M}. No orders.")
         if (cfg.WIDE_MODE or "").strip().lower() == "live" and not self.state.get("wide_live"):
             try:
-                self.wide_live_open(p, c, exp, spot)
+                self.wide_live_open(p, c, exp, spot, v1=info.get("v1"))
             except Exception as e:                                   # never let a live problem stop the paper record
                 log.exception("live wide open failed")
                 self.notify(f"LIVE wide strangle FAILED ({e}). Check Delta for any open wide legs.")
@@ -513,7 +518,7 @@ class BiasTrader:
     def held_symbols(self):
         return {p.get("product_symbol") for p in (self.c.positions() or []) if float(p.get("size") or 0)}
 
-    def wide_live_open(self, p, c, exp, spot):
+    def wide_live_open(self, p, c, exp, spot, v1=None):
         cfg = self.cfg
         lots = cfg.WIDE_LOTS
         names = f"{p.strike:.0f}P/{c.strike:.0f}C"
@@ -522,6 +527,9 @@ class BiasTrader:
             self.notify(f"No LIVE wide strangle tonight ({names}): {why}. Paper still recorded.")
         if not cfg.API_KEY:
             return skip("no Delta API key on this server")
+        if cfg.WIDE_MAX_RV1 and (v1 is None or v1 > cfg.WIDE_MAX_RV1):
+            vtxt = "unavailable" if v1 is None else f"{v1:.0f}%"
+            return skip(f"BTC's last-hour vol {vtxt} is above {cfg.WIDE_MAX_RV1:g}%")
         try:
             held = self.held_symbols()
             w = self.c.wallet() or []
