@@ -6,6 +6,7 @@ Reads the bot's own trade logs and serves a month calendar of net P&L in USD (wi
   paper  ~/btc_bot/data_thursday/thursday.csv      -> "Thu A/B/C (paper)"  (greyed, not counted)
   manual ~/btc_bot/data_manual/trades.csv          -> "Manual trades"      (counted; added with --add-manual)
   live   ~/btc_bot/data_thursday/thursday_live.csv -> "Thu B 0.30 strangle (live)" (counted; from 24 Dec 2026)
+  live   ~/btc_bot/data_bias/wide_live.csv         -> "Wide strangle (live)" (counted; from 22 Dec 2026)
 Profit is counted on the IST day a trade closed (settlement = expiry day, 17:30).
 
     python btc_pnl.py                 # serve on 127.0.0.1:$BTC_PNL_PORT (default 8095); Caddy maps /btc/ to it
@@ -46,6 +47,7 @@ SOURCES = [  # (path, default label, short label, live?)
     (os.environ.get("BTC_PNL_THU", str(HERE / "data_thursday" / "thursday.csv")), "Thu paper", "Thu", False),
     (os.environ.get("BTC_PNL_MANUAL", str(HERE / "data_manual" / "trades.csv")), "Manual trades", "manual", True),
     (os.environ.get("BTC_PNL_THU_LIVE", str(HERE / "data_thursday" / "thursday_live.csv")), "Thu B live", "Thu B", True),
+    (os.environ.get("BTC_PNL_WIDE_LIVE", str(HERE / "data_bias" / "wide_live.csv")), "Wide strangle (live)", "wide", True),
 ]
 THU_NAMES = {"straddle_hold": ("Thu A straddle hold (paper)", "Thu A"),
              "strangle30_hold": ("Thu B 0.30 strangle (paper)", "Thu B"),
