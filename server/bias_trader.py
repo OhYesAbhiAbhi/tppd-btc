@@ -46,6 +46,8 @@ BIAS_WIDE_MAX_RV1=0 turns the rule off.
     python bias_trader.py            # run forever (service tppd-bias)
     python bias_trader.py --once     # readings and what it would do right now (never trades)
     python bias_trader.py --report   # results: live and paper, by filter
+    python bias_trader.py --force long   # DEVIATION: the running service opens a LIVE long now (or short),
+                                         # with the normal target/stop/exits, ignoring signal, day and crowd
 """
 import argparse
 import csv
@@ -311,9 +313,9 @@ class BiasTrader:
                     not_spent=(flow is not None and flow <= self.cfg.SPOTFLOW_MAX))
         return side, info, "signal"
 
-    def enter(self, side, info, r):
+    def enter(self, side, info, r, force=False):
         cfg = self.cfg
-        live = cfg.MODE == "live" and self.live_day() and info["crowd_ok"]
+        live = cfg.MODE == "live" and (force or (self.live_day() and info["crowd_ok"]))
         px = r["px"]
         exp = self.expiry_after(self.now())
         hours = (exp.timestamp() - self.now()) / 3600
@@ -352,8 +354,10 @@ class BiasTrader:
         self.state["open"].append(pos)
         self.save()
         f = lambda x, s="": "n/a" if x is None else f"{x:.2f}{s}"
-        self.notify(f"{'LIVE' if pos['mode'] == 'live' else 'PAPER'} {'SHORT' if side < 0 else 'LONG'} "
-                    f"x{pos['lots']} BTCUSD at {pos['entry_px']:,.0f} ({pos['day']}). Puts {info['put_share']:.0%} of "
+        ps = info.get("put_share")
+        self.notify(f"{'FORCED (deviation) ' if force else ''}{'LIVE' if pos['mode'] == 'live' else 'PAPER'} "
+                    f"{'SHORT' if side < 0 else 'LONG'} "
+                    f"x{pos['lots']} BTCUSD at {pos['entry_px']:,.0f} ({pos['day']}). Puts {'n/a' if ps is None else f'{ps:.0%}'} of "
                     f"option volume, Supertrend {'down' if side < 0 else 'up'}. Crowd L/S {f(info['crowd'])} "
                     f"({'pass' if info['crowd_ok'] else 'fail'}), flow our way {f(info['spot_flow'], ' pts')} "
                     f"({'pass' if info['not_spent'] else 'fail'}). Target {pos['tp_pct']:.2f}%, stop "
@@ -700,7 +704,37 @@ class BiasTrader:
                     f"Wide paper total: {len(tot)} nights, {sum(tot):+.2f} USD.")
 
     # --------------------------------------------------------------- loop
+    def force_path(self):
+        return self.dir / "force.json"
+
+    def check_force(self):
+        """A one-off deviation requested with --force: open a LIVE position now, normal exits."""
+        p = self.force_path()
+        if not p.exists():
+            return
+        try:
+            req = json.loads(p.read_text())
+        except Exception:
+            req = {}
+        p.unlink()
+        side = 1 if req.get("side") == "long" else -1 if req.get("side") == "short" else 0
+        if not side or self.now() - float(req.get("ts", 0)) > 15 * 60:
+            self.notify("Forced entry ignored (request unreadable or older than 15 minutes).")
+            return
+        if any(x["mode"] == "live" for x in self.state["open"]):
+            self.notify("Forced entry skipped: a LIVE bias position is already open.")
+            return
+        r = self.readings()
+        if not r.get("px"):
+            self.notify("Forced entry skipped: no BTC price.")
+            return
+        _, info, _ = self.decide(r)
+        for k in ("spot_flow", "crowd_ok", "not_spent"):
+            info.setdefault(k, None)
+        self.enter(side, info, r, force=True)
+
     def step(self):
+        self.check_force()
         for pos in list(self.state["open"]):
             self.manage(pos)
         for pos in list(self.state["wide"]):
@@ -747,8 +781,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--force", choices=["long", "short"])
     a = ap.parse_args()
     cfg = BiasConfig
+    if a.force:
+        Path(cfg.DATA_DIR).mkdir(parents=True, exist_ok=True)
+        (Path(cfg.DATA_DIR) / "force.json").write_text(json.dumps({"side": a.force, "ts": time.time()}))
+        print(f"Requested a LIVE {a.force.upper()} x{cfg.LOTS} BTCUSD. The running tppd-bias service opens it within "
+              f"a minute, with the normal target/stop and a Telegram message starting 'FORCED (deviation)'.")
+        return
     setup_logging(cfg.DATA_DIR)
     bot = BiasTrader(DeltaClient(cfg.API_KEY, cfg.API_SECRET, cfg.DELTA_ENV))
     if a.report:

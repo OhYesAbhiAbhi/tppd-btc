@@ -1,4 +1,5 @@
 """Offline tests for the option-flow bias trader (no network, no keys)."""
+import os
 import csv
 import shutil
 import tempfile
@@ -170,6 +171,56 @@ class TestEntry(Base):
         pos = self.b.state["open"][0]
         self.assertAlmostEqual(pos["tp_pct"] / pos["sl_pct"], 2.0, places=2)
         self.assertGreater(pos["sl_pct"], 0.3)
+
+
+class TestForce(Base):
+    def request(self, side, age=0):
+        import json as _j
+        with open(f"{self.tmp}/force.json", "w") as f:
+            _j.dump({"side": side, "ts": self.clock[0] - age}, f)
+
+    def test_forced_long_goes_live_on_any_night_without_signal_or_crowd(self):
+        self.clock[0] = WED + 3 * 3600                     # outside the 22:30 window, not Thursday
+        self.r.update(ps=0.5, st=-1, crowd=1.0)
+        self.request("long")
+        self.b.step()
+        pos = self.b.state["open"][0]
+        self.assertEqual((pos["mode"], pos["side"]), ("live", 1))
+        self.assertEqual(self.entry_orders()[0]["side"], "buy")
+        stop = [o for o in self.fx.orders if o.get("stop_order_type")][0]
+        self.assertEqual(stop["side"], "sell")
+        self.assertTrue(stop["reduce_only"])
+        self.assertGreater(pos["tp_pct"], 0)
+        self.assertIn("FORCED (deviation) LIVE LONG", self.msgs[-1])
+        self.assertFalse(os.path.exists(f"{self.tmp}/force.json"))
+
+    def test_forced_only_once(self):
+        self.clock[0] = WED + 3 * 3600
+        self.request("long")
+        self.b.step(); self.b.step()
+        self.assertEqual(len(self.entry_orders()), 1)
+
+    def test_forced_skipped_when_live_already_open(self):
+        self.b.step()                                      # Thursday live short opens normally
+        self.request("long")
+        self.b.step()
+        self.assertEqual(len(self.entry_orders()), 1)
+        self.assertIn("already open", self.msgs[-1])
+
+    def test_stale_request_ignored(self):
+        self.clock[0] = WED + 3 * 3600
+        self.request("long", age=3600)
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertIn("ignored", self.msgs[-1])
+
+    def test_paper_mode_never_trades_even_forced(self):
+        self.cfg.MODE = "paper"
+        self.clock[0] = WED + 3 * 3600
+        self.request("long")
+        self.b.step()
+        self.assertEqual(self.fx.orders, [])
+        self.assertEqual(self.b.state["open"][0]["mode"], "paper")
 
 
 class TestExit(Base):
