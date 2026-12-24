@@ -132,6 +132,7 @@ class LiveBase(Base):
         self.msgs = []
         self.b.notify_live = lambda m: self.msgs.append(m)
         self.b.filter_readings = lambda: (55.0, 2.0)          # crash filter met unless a test says otherwise
+        self.cfg.LIVE_NOON_EXIT, self.cfg.LIVE_NOON_HOUR = 0.7, 12
 
     def live_rows(self):
         with open(f"{self.tmp}/thursday_live.csv") as f:
@@ -227,6 +228,81 @@ class TestThursdayLive(LiveBase):
         self.assertAlmostEqual(float(r["net_usd"]), expect, places=3)
         self.assertIn("live", r["note"])
         self.assertIn("SETTLED live B", self.msgs[-1])
+
+    def _to_noon(self, minute=0):
+        self.clock[0] = datetime(2026, 10, 23, 12, minute, tzinfo=IST).timestamp()
+
+    def test_noon_sells_when_worth_little(self):
+        self.b.step()
+        lv = self.b.state["live"]
+        for k in ("put", "call"):
+            self.set_bid(lv["legs"][k]["symbol"], 50.0)
+        self._to_noon()
+        self.b.step()
+        self.assertIsNone(self.b.state["live"])
+        self.assertEqual(self.fx.positions(), [])
+        sells = [o for o in self.fx.orders if o["side"] == "sell"]
+        self.assertEqual(len(sells), 2)
+        self.assertTrue(all(o.get("reduce_only") for o in sells))
+        r = self.live_rows()[0]
+        self.assertIn("noon check", r["note"])
+        self.assertLess(float(r["net_usd"]), 0)
+        self.assertGreater(float(r["net_usd"]), -(lv["cost"] + lv["fees_in"]) * 0.1)
+        self.assertIn("SOLD live B", self.msgs[-1])
+
+    def test_noon_holds_when_worth_enough(self):
+        self.b.step()
+        lv = self.b.state["live"]
+        for k in ("put", "call"):
+            self.set_bid(lv["legs"][k]["symbol"], lv["cost"])          # worth ~2x what it cost
+        self._to_noon()
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+        self.assertFalse([o for o in self.fx.orders if o["side"] == "sell"])
+        self.assertIn("Holding to 17:30", self.msgs[-1])
+        for k in ("put", "call"):                                       # later drop doesn't trigger a second check
+            self.set_bid(lv["legs"][k]["symbol"], 1.0)
+        self.clock[0] += 3600
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+
+    def test_noon_not_before_the_hour(self):
+        self.b.step()
+        lv = self.b.state["live"]
+        for k in ("put", "call"):
+            self.set_bid(lv["legs"][k]["symbol"], 1.0)
+        self.clock[0] = datetime(2026, 10, 23, 11, 59, tzinfo=IST).timestamp()
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+        self.assertFalse(self.b.state["live"].get("noon_done"))
+
+    def test_noon_exit_off(self):
+        self.cfg.LIVE_NOON_EXIT = 0
+        self.b.step()
+        lv = self.b.state["live"]
+        for k in ("put", "call"):
+            self.set_bid(lv["legs"][k]["symbol"], 1.0)
+        self._to_noon()
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+
+    def test_noon_sell_fails_keeps_holding(self):
+        self.b.step()
+        lv = self.b.state["live"]
+        for k in ("put", "call"):
+            self.set_bid(lv["legs"][k]["symbol"], 1.0)
+        real = self.fx.place_order
+
+        def no_fill(**o):
+            if o["side"] == "sell":
+                self.fx.orders.append(o)
+                return {"id": 0, "size": o["size"], "unfilled_size": o["size"]}
+            return real(**o)
+        self.fx.place_order = no_fill
+        self._to_noon()
+        self.b.step()
+        self.assertIsNotNone(self.b.state["live"])
+        self.assertIn("did not fill", self.msgs[-1])
 
     def test_quiet_night_loses_what_was_paid(self):
         self.b.step()
