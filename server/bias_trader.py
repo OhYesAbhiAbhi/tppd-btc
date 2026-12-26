@@ -97,6 +97,7 @@ class BiasConfig:
     WIDE_STOP = _env("BIAS_WIDE_STOP", 1.0, float)          # stop when the loss reaches this x the credit
     WIDE_MODE = _env("BIAS_WIDE_MODE", "live")              # live: also sell the legs on Delta; paper: record only
     WIDE_MAX_MARGIN = _env("BIAS_WIDE_MAX_MARGIN", 0.50, float)  # no live sale if margin in use is above this
+    WIDE_LEG_TP = _env("BIAS_WIDE_LEG_TP", 1.5, float)       # live: buy back a leg once its ask is <= this (USD, as Delta shows); 0 = off
     WIDE_MAX_RV1 = _env("BIAS_WIDE_MAX_RV1", 60.0, float)    # no live sale if BTC's last-hour realised vol (%) is above this
     DERIBIT = "https://www.deribit.com/api/v2/public/"
     BINANCE = "https://fapi.binance.com"
@@ -580,8 +581,11 @@ class BiasTrader:
     def wide_live_manage(self, pos):
         cfg = self.cfg
         u = pos["lots"] * 0.001
+        closed = pos.setdefault("closed", {})                     # legs bought back early: {"put": price}
+        open_legs = {k: l for k, l in pos["legs"].items() if k not in closed}
+        done_cost = sum(closed.values()) + sum(self.ofee(x, pos["spot"]) for x in closed.values())
         if self.now() >= pos["expiry_ts"] + 10 * 60:
-            syms = {l["symbol"] for l in pos["legs"].values()}
+            syms = {l["symbol"] for l in open_legs.values()}
             try:
                 held = self.held_symbols()
             except Exception as e:
@@ -599,20 +603,42 @@ class BiasTrader:
                     S = self.price()
                 except Exception:
                     return
-            iv = max(pos["legs"]["put"]["strike"] - S, 0) + max(S - pos["legs"]["call"]["strike"], 0)
-            net = (pos["credit"] - iv - pos["fees_in"] - self.ofee(iv, pos["spot"])) * u
-            return self.wide_live_close(pos, "exchange settlement price", net, settle=S)
+            iv = (max(pos["legs"]["put"]["strike"] - S, 0) if "put" in open_legs else 0) + \
+                 (max(S - pos["legs"]["call"]["strike"], 0) if "call" in open_legs else 0)
+            net = (pos["credit"] - iv - done_cost - pos["fees_in"] - self.ofee(iv, pos["spot"])) * u
+            note = "exchange settlement price" + "".join(f"; {k} bought back at {v:g}" for k, v in closed.items())
+            return self.wide_live_close(pos, note, net, settle=S)
         if self.now() >= pos["expiry_ts"]:
             return
+        asks = {}
         try:
-            _, pa = self.opt_quote(pos["legs"]["put"]["symbol"])
-            _, ca = self.opt_quote(pos["legs"]["call"]["symbol"])
+            for k, l in open_legs.items():
+                asks[k] = self.opt_quote(l["symbol"])[1]
         except Exception as e:
             log.warning(f"wide live mark failed: {e}")
             return
-        if pa <= 0 or ca <= 0:
+        if any(a <= 0 for a in asks.values()):
             return
-        pnl = (pos["credit"] - pa - ca - pos["fees_in"] - self.ofee(pa, pos["spot"]) - self.ofee(ca, pos["spot"])) * u
+        # take profit on a single leg that is almost worthless (removes its tail risk for pennies)
+        if cfg.WIDE_LEG_TP > 0:
+            for k, a in list(asks.items()):
+                if a <= cfg.WIDE_LEG_TP:
+                    px, got, rem = self.wide_helper()._close(pos["legs"][k], "sell", pos["lots"])
+                    if not got:
+                        continue
+                    closed[k] = px
+                    asks.pop(k)
+                    self.save()
+                    self.notify(f"LIVE wide strangle: bought back the {k} ({pos['legs'][k]['strike']:.0f}) at {px:g} "
+                                f"(ask was {a:g}, take-profit {cfg.WIDE_LEG_TP:g})"
+                                + (f"; {rem} lots NOT closed" if rem else "") + ". The other leg stays on.")
+            if len(closed) == 2:
+                done_cost = sum(closed.values()) + sum(self.ofee(x, pos["spot"]) for x in closed.values())
+                net = (pos["credit"] - done_cost - pos["fees_in"]) * u
+                return self.wide_live_close(pos, f"both legs bought back early by {self.ist():%H:%M}", net)
+            done_cost = sum(closed.values()) + sum(self.ofee(x, pos["spot"]) for x in closed.values())
+        pnl = (pos["credit"] - sum(asks.values()) - done_cost - pos["fees_in"]
+               - sum(self.ofee(a, pos["spot"]) for a in asks.values())) * u
         if pnl > -cfg.WIDE_STOP * pos["credit"] * u:
             if pos.get("below"):
                 pos["below"] = 0
@@ -625,13 +651,16 @@ class BiasTrader:
         h = self.wide_helper()
         exits, left = {}, 0
         for k, l in pos["legs"].items():
+            if k in closed:
+                continue
             px, got, rem = h._close(l, "sell", pos["lots"])
-            exits[k] = px if got else (pa if k == "put" else ca)
+            exits[k] = px if got else asks[k]
             left += rem
         paid = sum(exits.values())
         fees_out = sum(self.ofee(x, pos["spot"]) for x in exits.values())
-        net = (pos["credit"] - paid - pos["fees_in"] - fees_out) * u
-        note = f"stopped at {self.ist():%H:%M}" + (f"; {left} lots NOT closed" if left else "")
+        net = (pos["credit"] - paid - done_cost - pos["fees_in"] - fees_out) * u
+        note = f"stopped at {self.ist():%H:%M}" + "".join(f"; {k} bought back earlier at {v:g}" for k, v in closed.items()) \
+            + (f"; {left} lots NOT closed" if left else "")
         self.wide_live_close(pos, note, net)
 
     def wide_live_close(self, pos, note, net, settle=None):
