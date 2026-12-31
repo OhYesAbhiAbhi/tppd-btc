@@ -417,7 +417,8 @@ class TestWideLive(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.cfg = type("C", (bt.BiasConfig,), {"DATA_DIR": self.tmp, "MODE": "live", "TELEGRAM_BOT_TOKEN": "",
                                                 "CHECK_SECONDS": 0, "WIDE_MODE": "live", "API_KEY": "k",
-                                                "WIDE_LOTS": 200, "WIDE_DELTA": 0.10, "WIDE_MAX_RV1": 60.0})
+                                                "WIDE_LOTS": 200, "WIDE_DELTA": 0.10, "WIDE_MAX_RV1": 60.0,
+                                                "WIDE_LEG_TP": 1.5})
         self.clock = [datetime(2026, 10, 21, 22, 31, tzinfo=IST).timestamp()]      # Wednesday night
         self.fx = FakeDelta(sfx="221026")
         self.fx.used = 0.1
@@ -572,6 +573,75 @@ class TestWideLive(unittest.TestCase):
         self.assertEqual(r["note"], "exchange settlement price")
         expect = (lv["credit"] - lv["fees_in"]) * 0.2
         self.assertAlmostEqual(float(r["net_usd"]), expect, places=3)
+
+    def _ask(self, lv, k, v):
+        self.fx._c(lv["legs"][k]["symbol"])["quotes"]["best_ask"] = str(v)
+
+    def test_leg_take_profit_buys_back_one_leg_and_settles_the_other(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        n = len(self.fx.orders)
+        self._ask(lv, "put", 1.0)
+        self.clock[0] += 60
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        self.assertIn("put", lv["closed"])
+        new = self.fx.orders[n:]
+        self.assertTrue(new and all(o.get("reduce_only") and o["side"] == "buy" for o in new))
+        self.assertTrue(all(o["product_symbol"] == lv["legs"]["put"]["symbol"] for o in new if "product_symbol" in o))
+        self.assertIn("bought back the put", self.msgs[-1])
+        self.assertEqual(self.held().get(lv["legs"]["put"]["symbol"]), None)
+        self.clock[0] += 60
+        self.b.step()                                             # no second buy-back
+        self.assertEqual(len(self.fx.orders), len(new) + n)
+        self.clock[0] = datetime(2026, 10, 22, 17, 41, tzinfo=IST).timestamp()
+        self.fx.settlement = 82000.0
+        self.fx.pos.clear()
+        self.b.step()
+        r = self.live_rows()[0]
+        self.assertIn("put bought back at", r["note"])
+        paid = lv["closed"]["put"]
+        expect = (lv["credit"] - paid - self.b.ofee(paid, lv["spot"]) - lv["fees_in"]) * 0.2
+        self.assertAlmostEqual(float(r["net_usd"]), expect, places=3)
+
+    def test_both_legs_cheap_closes_the_trade(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        self._ask(lv, "put", 1.0)
+        self._ask(lv, "call", 1.5)
+        self.clock[0] += 60
+        self.b.step()
+        self.assertIsNone(self.b.state["wide_live"])
+        self.assertEqual(self.fx.positions(), [])
+        self.assertIn("both legs bought back early", self.live_rows()[0]["note"])
+
+    def test_leg_take_profit_off(self):
+        self.cfg.WIDE_LEG_TP = 0
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        n = len(self.fx.orders)
+        self._ask(lv, "put", 0.5)
+        self.clock[0] += 60
+        self.b.step()
+        self.assertEqual(len(self.fx.orders), n)
+        self.assertFalse(self.b.state["wide_live"].get("closed"))
+
+    def test_stop_after_leg_tp_only_closes_the_open_leg(self):
+        self.b.step()
+        lv = self.b.state["wide_live"]
+        self._ask(lv, "put", 1.0)
+        self.clock[0] += 60
+        self.b.step()
+        n = len(self.fx.orders)
+        self._ask(lv, "call", round(lv["credit"] * 2.5, 1))
+        for _ in range(2):
+            self.clock[0] += 30
+            self.b.step()
+        self.assertIsNone(self.b.state["wide_live"])
+        r = self.live_rows()[0]
+        self.assertIn("put bought back earlier", r["note"])
+        self.assertTrue(r["note"].startswith("stopped at"))
+        self.assertEqual(self.fx.positions(), [])
 
     def test_restart_keeps_live_position(self):
         self.b.step()
