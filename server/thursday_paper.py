@@ -27,6 +27,13 @@ Nov 2024 - Dec 2026, 100 lots: 21 buys, +$1,160, both years positive, worst stre
 -$2,427). If either reading is unavailable, no live buy. Every night's readings go to
 data_thursday/thursday_filter.csv. Set THU_LIVE_MIN_RV24=0 and THU_LIVE_MIN_OI24=-100 to buy every week.
 
+NOON EXIT (from 24 Dec 2026, btc-live-b-early-exit-2026-12-24): once, at THU_LIVE_NOON_HOUR (12:00 IST) on expiry
+day, if live B's legs together fetch less than THU_LIVE_NOON_EXIT (0.7) x what B cost (bids after fees vs price
+paid with fees), it sells both legs (reduce-only) and records the real result. Otherwise it holds to settlement.
+Backtest, the 21 filtered Wednesdays: +$1,160 -> +$1,329, worst stretch -$284 -> -$223; every loser was worth
+0.18-0.62x at noon, every winner >= 1.48x. A 06:00 check would have sold three of the biggest wins.
+THU_LIVE_NOON_EXIT=0 turns it off.
+
     python thursday_paper.py            # run forever (service tppd-thursday)
     python thursday_paper.py --report   # paper results by strategy
     python thursday_paper.py --status   # what it is doing now
@@ -69,6 +76,8 @@ class ThursdayConfig(CondorConfig):
     LIVE_SETTLE_MAX_H = 3                             # stop waiting for Delta to settle after this many hours
     LIVE_MIN_RV24 = _env("THU_LIVE_MIN_RV24", 40.0, float)   # live B only if BTC 24 h realised vol (%) is above this
     LIVE_MIN_OI24 = _env("THU_LIVE_MIN_OI24", 1.5, float)    # ... and Binance OI rose at least this % over 24 h
+    LIVE_NOON_EXIT = _env("THU_LIVE_NOON_EXIT", 0.7, float)  # at LIVE_NOON_HOUR sell B if worth < this x what it cost; 0 = off
+    LIVE_NOON_HOUR = _env("THU_LIVE_NOON_HOUR", 12, int)     # IST hour of that check, on expiry day
     BINANCE = _env("THU_BINANCE", "https://fapi.binance.com")
 
 
@@ -289,6 +298,45 @@ class ThursdayPaper(Condor):
             pos["best"] = round(mult, 3)
             pos["best_ist"] = self.ist().strftime("%H:%M")
         self.save()
+        self.noon_check(pos, mult)
+
+    def noon_check(self, pos, mult):
+        """Once, at LIVE_NOON_HOUR IST on expiry day: sell B if it is worth less than LIVE_NOON_EXIT x its cost."""
+        cfg = self.cfg
+        now = self.ist()
+        if (cfg.LIVE_NOON_EXIT <= 0 or pos.get("noon_done") or now.hour < cfg.LIVE_NOON_HOUR
+                or now.date() != datetime.fromtimestamp(pos["expiry_ts"], IST).date()):
+            return
+        pos["noon_done"] = True
+        self.save()
+        if mult >= cfg.LIVE_NOON_EXIT:
+            self.notify_live(f"Noon check: live B worth {mult:.2f}x its cost (sell below {cfg.LIVE_NOON_EXIT:g}x). "
+                             f"Holding to 17:30.")
+            return
+        exits, left = {}, 0
+        for k, l in pos["legs"].items():
+            px, got, rem = self._close(l, "buy", pos["lots"])
+            exits[k] = px if got else 0.0
+            left += rem
+        if left >= 2 * pos["lots"]:
+            self.notify_live(f"Noon check: live B worth {mult:.2f}x its cost, but the sell orders did not fill. "
+                             f"Holding to settlement.")
+            return
+        units = pos["lots"] * pos["cv"]
+        fees_out = sum(self.fee(x, pos["spot"]) for x in exits.values())
+        net = (sum(exits.values()) - pos["cost"] - pos["fees_in"] - fees_out) * units
+        note = (f"sold at noon check ({mult:.2f}x < {cfg.LIVE_NOON_EXIT:g}x); live"
+                + (f"; {left} lots NOT sold" if left else ""))
+        self.record(pos, exit_value=sum(exits.values()), settle="", fees_out=fees_out, net=net, note=note,
+                    file="thursday_live.csv")
+        self.state["live"] = None
+        self.save()
+        r = [float(x["net_usd"]) for x in self.rows("thursday_live.csv")]
+        self.notify_live(f"SOLD live B x{pos['lots']} at the noon check ({pos['legs']['put']['strike']:.0f}P "
+                         f"{exits['put']:g} / {pos['legs']['call']['strike']:.0f}C {exits['call']:g}): worth "
+                         f"{mult:.2f}x its cost, below {cfg.LIVE_NOON_EXIT:g}x. Net {net:+.2f} USD"
+                         + (f" ({left} lots NOT sold - check Delta)" if left else "")
+                         + f". Live B total {sum(r):+.2f} USD over {len(r)} Thursdays.")
 
     def settle_live(self, pos):
         syms = {l["symbol"] for l in pos["legs"].values()}
