@@ -168,3 +168,37 @@ class TestCollector(Base):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+class TestVolPing(unittest.TestCase):
+    """Hourly [vol] Telegram line: 24 h, 6 h and 60 min realised vol."""
+    class FakeClient:
+        def __init__(self, closes):
+            self.closes = closes
+
+        def candles(self, sym, res, start, end):
+            return [{"close": c} for c in self.closes]
+
+    def _line(self, closes):
+        import vol_ping
+        vol_ping.dvol = lambda ms: (45.0, 0.5)
+        return vol_ping.line(self.FakeClient(closes), now=1798800000)
+
+    def test_line_shows_6h_vol_between_24h_and_60m(self):
+        import math as _m
+        quiet = [50000 * _m.exp(0.0001 * ((-1) ** i)) for i in range(1441)]
+        msg = self._line(quiet)
+        self.assertIn("6h vol ", msg)
+        self.assertLess(msg.index("24h vol"), msg.index("6h vol"))
+        self.assertLess(msg.index("6h vol"), msg.index("60m vol"))
+        self.assertIn("(calm <= 30%)", msg)
+
+    def test_6h_vol_flagged_when_above_calm_level(self):
+        import math as _m
+        closes = [50000.0] * 1081 + [50000 * _m.exp(0.004 * ((-1) ** i)) for i in range(360)]
+        msg = self._line(closes)
+        self.assertIn("ABOVE calm level 30%", msg)
+
+    def test_short_history_says_na(self):
+        msg = self._line([50000.0 + i for i in range(100)])
+        self.assertIn("6h vol n/a", msg)
