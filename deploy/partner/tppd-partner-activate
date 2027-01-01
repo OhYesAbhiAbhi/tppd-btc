@@ -36,7 +36,7 @@ fi
 unset KEY SEC
 SLOT=$(ls /etc/systemd/system/ | grep -c "^tppd-partner@.*\.service\.d$")
 # strategy = the owner's settings (CONDOR_*, FEE_*, GST), minus anything per-partner; then partner overrides
-grep -E '^(CONDOR_|FEE_|GST)' "$H/btc_bot/.env" | grep -vE '^CONDOR_(DATA_DIR|CONTROL_FILE|ALERTS|ENTRY_DELAY_SEC|AUTO_PAPER|MAX_LOTS|STOP_PER_LOT)=' > "$P/instance.env.tmp"
+grep -E '^(CONDOR_|FEE_|GST)' "$H/btc_bot/.env" | grep -vE '^CONDOR_(DATA_DIR|CONTROL_FILE|ALERTS|ENTRY_DELAY_SEC|AUTO_PAPER|MAX_LOTS|STOP_PER_LOT|MIN_FREE_X_PREMIUM|MIN_FREE_X_STOP)=' > "$P/instance.env.tmp"
 cat >> "$P/instance.env.tmp" <<E2
 DELTA_ENV=prod
 CONDOR_MODE=live
@@ -46,6 +46,8 @@ CONDOR_ALERTS=off
 CONDOR_AUTO_PAPER=on
 CONDOR_MAX_LOTS=100000
 CONDOR_STOP_PER_LOT=0.90
+CONDOR_MIN_FREE_X_PREMIUM=2
+CONDOR_MIN_FREE_X_STOP=2
 CONDOR_ENTRY_DELAY_SEC=$((60 * SLOT))
 E2
 mv "$P/instance.env.tmp" "$P/instance.env" && chmod 644 "$P/instance.env"

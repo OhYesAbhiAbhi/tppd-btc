@@ -119,6 +119,19 @@ def write_control(slug, c):
     tmp.replace(d / "control.json")
 
 
+STOP_PER_LOT = float(os.environ.get("PARTNER_STOP_PER_LOT", "0.90"))   # $ per lot, as the partner bots use
+FREE_X_STOP = float(os.environ.get("PARTNER_FREE_X_STOP", "2"))        # as CONDOR_MIN_FREE_X_STOP
+
+
+def funds_text(lots):
+    """Free funds a partner needs for `lots`: 2x the night's stop (the premium part is always smaller)."""
+    try:
+        usd = FREE_X_STOP * STOP_PER_LOT * int(lots)
+    except (TypeError, ValueError):
+        return "enough"
+    return f"${usd:,.0f} (about ₹{usd * INR:,.0f})"
+
+
 def position_open(slug):
     try:
         return bool((json.loads((pdir(slug) / "data" / "state.json").read_text()) or {}).get("open"))
@@ -158,7 +171,9 @@ def key_status(slug):
     if h.get("key") == "ok" and lo == "permission":
         lab = "No Trading permission"
     age = int((now() - float(h.get("ts", 0))) // 60)
-    return lab + (f" &middot; margin in use {mu:.0%}" if isinstance(mu, (int, float)) else "") + f" &middot; {age} min ago"
+    av = h.get("available")
+    return (lab + (f" &middot; free funds ${av:,.0f}" if isinstance(av, (int, float)) else "")
+            + (f" &middot; margin in use {mu:.0%}" if isinstance(mu, (int, float)) else "") + f" &middot; {age} min ago")
 
 
 def envelope_ok(env):
@@ -400,7 +415,8 @@ def partner_page(st, p, y, m, msg=""):
 {form('off' if c.get('live', True) else 'on', '<span>' + ('Switch trading OFF (paper)' if c.get('live', True) else 'Switch trading ON (live)') + '</span>')}
 {form('paperday', f"<input type=date name=day min='{today().isoformat()}'><span class=mute>tap again to undo</span>")}
 {form('close', "<span>Close my open trade now</span>", 'bad') if position_open(p['slug']) else ''}
-<p class=mute>Changes apply at the next entry. Each lot needs margin in your Delta account; keep a buffer for fast moves.</p></div>"""
+<p>Keep at least <b>{funds_text(c.get('lots'))}</b> free in Delta for {esc(c.get('lots'))} lots, or nights are recorded as paper.</p>
+<p class=mute>Changes apply at the next entry.</p></div>"""
     bot = st.get("tg_bot")
     tgcard = "" if not bot else (
         f"<div class=card><h2>Daily result on Telegram</h2>" + (

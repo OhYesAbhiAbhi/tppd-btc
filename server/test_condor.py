@@ -56,7 +56,7 @@ class FakeDelta:
         return {"contract_value": "0.001", "tick_size": "0.1", "settlement_price": self.settlement}
 
     def wallet(self):
-        return [{"asset_symbol": "USD", "balance": "235", "available_balance": str(235 * (1 - self.used))}]
+        return [{"asset_symbol": "USD", "balance": "1000", "available_balance": str(1000 * (1 - self.used))}]
 
     def positions(self):
         return [{"product_symbol": s, "size": n} for s, n in self.pos.items() if n]
@@ -219,6 +219,7 @@ class TestLive(Base):
         self.assertEqual(self.fx.positions(), [])
 
     def test_margin_check_blocks_entry(self):
+        self.cfg.MIN_FREE_X_PREMIUM = 0                     # old rule: at most 50% of the balance in use
         self.fx.used = 0.6
         self.b.step()
         self.assertIsNone(self.b.state["open"])

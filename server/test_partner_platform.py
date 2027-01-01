@@ -332,3 +332,10 @@ class TestAccountAlerts(TestResultsBot):
         self.assertIn("old key is still in use", msg)
         self.assertEqual(self.st.partner(slug=p["slug"])["envelope"], old)
         self.assertIn("could not be encrypted", self.pp.partner_action(self.st, p, f(a="replacekey", envelope="plain"), activate=lambda s: (True, "")))
+
+
+class TestFundsText(unittest.TestCase):
+    def test_funds_text(self):
+        import partner_portal as pp
+        self.assertEqual(pp.funds_text(200), "$360 (about ₹30,600)")
+        self.assertEqual(pp.funds_text("x"), "enough")
