@@ -56,7 +56,7 @@ class FakeDelta:
         return {"contract_value": "0.001", "tick_size": "0.1", "settlement_price": self.settlement}
 
     def wallet(self):
-        return [{"asset_symbol": "USD", "balance": "235", "available_balance": str(235 * (1 - self.used))}]
+        return [{"asset_symbol": "USD", "balance": "1000", "available_balance": str(1000 * (1 - self.used))}]
 
     def positions(self):
         return [{"product_symbol": s, "size": n} for s, n in self.pos.items() if n]

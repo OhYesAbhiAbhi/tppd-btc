@@ -181,6 +181,7 @@ class CondorConfig:
     PERP_SYMBOL = _env("CONDOR_PERP_SYMBOL", "BTCUSD")
     MAX_MARGIN_USE_PCT = _env("CONDOR_MAX_MARGIN_USE_PCT", 0.50, float)   # used only when MIN_FREE_X_PREMIUM = 0
     MIN_FREE_X_PREMIUM = _env("CONDOR_MIN_FREE_X_PREMIUM", 2.0, float)  # live entry needs free funds >= this x premium
+    MIN_FREE_X_STOP = _env("CONDOR_MIN_FREE_X_STOP", 2.0, float)        # ... and >= this x the night's stop (0 = off)
     EXPIRY_HOUR_IST, EXPIRY_MIN_IST = 17, 30
     SETTLE_WAIT_MIN = _env("CONDOR_SETTLE_WAIT_MIN", 10, int)
     # entry orders: rest a limit order, re-price from mid towards the far side
@@ -754,12 +755,16 @@ class Condor:
         bal, avail = st._f(usd.get("balance")), st._f(usd.get("available_balance"))
         if bal <= 0:
             return False, "wallet balance unavailable"
-        x = self.cfg.MIN_FREE_X_PREMIUM
+        x, xs = self.cfg.MIN_FREE_X_PREMIUM, self.cfg.MIN_FREE_X_STOP
         if x > 0 and p:
-            need = x * p["credit"] * p["cv"] * p["lots"]
-            if avail < need:
-                return False, f"free funds ${avail:,.0f} < {x:g}x premium ${need:,.0f}"
-            return True, f"free funds ${avail:,.0f} >= {x:g}x premium ${need:,.0f}"
+            need_p = x * p["credit"] * p["cv"] * p["lots"]
+            need_s = xs * self.stop_for(p["lots"])[0] if xs > 0 and self.cfg.STYLE == "strangle" else 0.0
+            if avail < need_s and need_s >= need_p:
+                return False, (f"free funds ${avail:,.0f} < ${need_s:,.0f} needed for {p['lots']} lots "
+                               f"({xs:g}x the ${need_s / xs:,.0f} stop)")
+            if avail < need_p:
+                return False, f"free funds ${avail:,.0f} < {x:g}x premium ${need_p:,.0f}"
+            return True, f"free funds ${avail:,.0f} >= ${max(need_p, need_s):,.0f} needed"
         used = 1 - avail / bal
         if used > self.cfg.MAX_MARGIN_USE_PCT:
             return False, f"margin in use {used:.0%} > {self.cfg.MAX_MARGIN_USE_PCT:.0%}"

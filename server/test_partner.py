@@ -438,13 +438,31 @@ class TestFreeFundsRule(PartnerBase):
     def test_default_is_2x(self):
         self.assertEqual(cd.CondorConfig.MIN_FREE_X_PREMIUM, 2.0)
 
+    def need(self):
+        return max(2 * self.premium(), 2 * 50 * 0.90)       # 2x premium and 2x the $45 stop for 50 lots
+
+    def test_default_stop_floor_is_2x(self):
+        self.assertEqual(cd.CondorConfig.MIN_FREE_X_STOP, 2.0)
+
+    def test_below_2x_stop_is_paper_with_plain_reason(self):
+        self.set_free(89)                                   # 50 lots: stop $45, so $90 needed
+        pos = self.enter()
+        self.assertEqual(pos["trade_mode"], "paper")
+        self.assertIn("free funds $89 < $90 needed for 50 lots (2x the $45 stop)", pos["paper_reason"])
+
+    def test_stop_floor_off(self):
+        self.cfg.MIN_FREE_X_STOP = 0
+        self.set_free(2 * self.premium() + 1)
+        self.assertEqual(self.enter()["trade_mode"], "live")
+
     def test_mihirs_case_high_margin_use_but_enough_free_funds_trades_live(self):
-        self.set_free(2 * self.premium() + 1)              # 90%+ of the balance in use, but free funds cover 2x
+        self.set_free(self.need() + 1)                      # 90%+ of the balance in use, but free funds cover it
         pos = self.enter()
         self.assertEqual(pos["trade_mode"], "live")
         self.assertTrue(self.fx.orders)
 
     def test_free_funds_below_2x_premium_is_paper_with_reason(self):
+        self.cfg.MIN_FREE_X_STOP = 0
         need = 2 * self.premium()
         self.set_free(need - 1)
         pos = self.enter()
@@ -453,6 +471,7 @@ class TestFreeFundsRule(PartnerBase):
         self.assertEqual(self.fx.orders, [])
 
     def test_multiplier_setting(self):
+        self.cfg.MIN_FREE_X_STOP = 0
         self.cfg.MIN_FREE_X_PREMIUM = 3.0
         self.set_free(2.5 * self.premium())
         self.assertEqual(self.enter()["trade_mode"], "paper")
