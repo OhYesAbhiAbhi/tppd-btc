@@ -219,6 +219,7 @@ class TestLive(Base):
         self.assertEqual(self.fx.positions(), [])
 
     def test_margin_check_blocks_entry(self):
+        self.cfg.MIN_FREE_X_PREMIUM = 0                     # old rule: at most 50% of the balance in use
         self.fx.used = 0.6
         self.b.step()
         self.assertIsNone(self.b.state["open"])

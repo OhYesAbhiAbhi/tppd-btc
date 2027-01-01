@@ -179,7 +179,8 @@ class CondorConfig:
     ENTRY_DELAY_SEC = _env("CONDOR_ENTRY_DELAY_SEC", 0, int)
     HEALTH_EVERY_SEC = _env("CONDOR_HEALTH_EVERY_SEC", 1800, int)  # key + margin check into data/health.json  # wait this long after the entry signal (staggered entries)
     PERP_SYMBOL = _env("CONDOR_PERP_SYMBOL", "BTCUSD")
-    MAX_MARGIN_USE_PCT = _env("CONDOR_MAX_MARGIN_USE_PCT", 0.50, float)
+    MAX_MARGIN_USE_PCT = _env("CONDOR_MAX_MARGIN_USE_PCT", 0.50, float)   # used only when MIN_FREE_X_PREMIUM = 0
+    MIN_FREE_X_PREMIUM = _env("CONDOR_MIN_FREE_X_PREMIUM", 2.0, float)  # live entry needs free funds >= this x premium
     EXPIRY_HOUR_IST, EXPIRY_MIN_IST = 17, 30
     SETTLE_WAIT_MIN = _env("CONDOR_SETTLE_WAIT_MIN", 10, int)
     # entry orders: rest a limit order, re-price from mid towards the far side
@@ -320,7 +321,8 @@ class Condor:
             w = self.c.wallet() or []
             usd = next((x for x in w if x.get("asset_symbol") == "USD"), None) or {}
             bal, avail = st._f(usd.get("balance")), st._f(usd.get("available_balance"))
-            h.update(key="ok", balance=round(bal, 2), margin_used=round(1 - avail / bal, 3) if bal > 0 else None)
+            h.update(key="ok", balance=round(bal, 2), available=round(avail, 2),
+                     margin_used=round(1 - avail / bal, 3) if bal > 0 else None)
         except DeltaAPIError as e:
             kind = account_problem(str(e))
             h.update(key=kind or "error", error=str(e)[:200])
@@ -739,7 +741,11 @@ class Condor:
         n = sum(a for a, _ in fills)
         return (sum(a * b for a, b in fills) / n if n else 0.0), n, qty
 
-    def margin_ok(self):
+    def margin_ok(self, p=None):
+        """Can a live entry go ahead? With CONDOR_MIN_FREE_X_PREMIUM > 0 (default 2) and a plan: the wallet's
+        available (free) balance must be at least that many times the premium collected tonight. With 0, the
+        old rule: at most CONDOR_MAX_MARGIN_USE_PCT of the balance already in use. Delta still refuses an
+        order it lacks margin for; that is caught at order time."""
         try:
             w = self.c.wallet() or []
         except DeltaAPIError as e:
@@ -748,6 +754,12 @@ class Condor:
         bal, avail = st._f(usd.get("balance")), st._f(usd.get("available_balance"))
         if bal <= 0:
             return False, "wallet balance unavailable"
+        x = self.cfg.MIN_FREE_X_PREMIUM
+        if x > 0 and p:
+            need = x * p["credit"] * p["cv"] * p["lots"]
+            if avail < need:
+                return False, f"free funds ${avail:,.0f} < {x:g}x premium ${need:,.0f}"
+            return True, f"free funds ${avail:,.0f} >= {x:g}x premium ${need:,.0f}"
         used = 1 - avail / bal
         if used > self.cfg.MAX_MARGIN_USE_PCT:
             return False, f"margin in use {used:.0%} > {self.cfg.MAX_MARGIN_USE_PCT:.0%}"
@@ -764,7 +776,7 @@ class Condor:
         legs = {}
         tmode, treason = self.trade_mode(ctl)
         if tmode == "live":
-            ok, why_m = self.margin_ok()
+            ok, why_m = self.margin_ok(p)
             if not ok:
                 self.alert(account_problem(why_m) or "margin", why_m)
                 if not cfg.AUTO_PAPER:
@@ -1268,7 +1280,7 @@ def main():
             print(f"Take profit at {cfg.TAKE_PROFIT:.0%} decay: close when both legs cost <= "
                   f"{p['credit'] * (1 - cfg.TAKE_PROFIT):.1f}/BTC "
                   f"(about ${p['credit'] * cfg.TAKE_PROFIT * p['cv'] * p['lots']:.2f} before exit fees)")
-        ok, why = bot.margin_ok() if cfg.API_KEY else (True, "no API key, margin not checked")
+        ok, why = bot.margin_ok(p) if cfg.API_KEY else (True, "no API key, margin not checked")
         print(f"Margin now: {why}")
         return
     bot.run()

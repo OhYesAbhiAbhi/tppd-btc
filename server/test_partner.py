@@ -165,6 +165,7 @@ class TestPaperNights(PartnerBase):
 class TestAutoPaper(PartnerBase):
     def setUp(self):
         super().setUp()
+        self.cfg.MIN_FREE_X_PREMIUM = 0                     # old rule
         self.fx.used = 0.9                                  # margin in use 90% > 50%: live entry not possible
 
     def test_auto_paper_with_reason(self):
@@ -375,6 +376,7 @@ class TestAccountProblems(PartnerBase):
 
     def test_margin_block_alerts(self):
         self.cfg.AUTO_PAPER = True
+        self.cfg.MIN_FREE_X_PREMIUM = 0                     # old rule
         self.fx.used = 0.59
         self.ctl(lots=50, live=True)
         self.assertEqual(self.enter()["trade_mode"], "paper")
@@ -416,3 +418,41 @@ class TestOwnerAccountAlert(Base):
         self.fx.place_order = real                                  # IP added: next try trades live
         self.b.step()
         self.assertEqual(self.b.state["open"]["trade_mode"], "live")
+
+
+class TestFreeFundsRule(PartnerBase):
+    """Live entry needs free funds >= CONDOR_MIN_FREE_X_PREMIUM (default 2) x tonight's premium."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.AUTO_PAPER = True
+        self.ctl(lots=50, live=True)
+
+    def premium(self):
+        p, _ = self.b.plan(lots=50)
+        return p["credit"] * p["cv"] * p["lots"]
+
+    def set_free(self, usd):
+        self.fx.wallet = lambda: [{"asset_symbol": "USD", "balance": "1000", "available_balance": str(usd)}]
+
+    def test_default_is_2x(self):
+        self.assertEqual(cd.CondorConfig.MIN_FREE_X_PREMIUM, 2.0)
+
+    def test_mihirs_case_high_margin_use_but_enough_free_funds_trades_live(self):
+        self.set_free(2 * self.premium() + 1)              # 90%+ of the balance in use, but free funds cover 2x
+        pos = self.enter()
+        self.assertEqual(pos["trade_mode"], "live")
+        self.assertTrue(self.fx.orders)
+
+    def test_free_funds_below_2x_premium_is_paper_with_reason(self):
+        need = 2 * self.premium()
+        self.set_free(need - 1)
+        pos = self.enter()
+        self.assertEqual(pos["trade_mode"], "paper")
+        self.assertIn("< 2x premium", pos["paper_reason"])
+        self.assertEqual(self.fx.orders, [])
+
+    def test_multiplier_setting(self):
+        self.cfg.MIN_FREE_X_PREMIUM = 3.0
+        self.set_free(2.5 * self.premium())
+        self.assertEqual(self.enter()["trade_mode"], "paper")

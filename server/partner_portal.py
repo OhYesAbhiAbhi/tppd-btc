@@ -158,7 +158,9 @@ def key_status(slug):
     if h.get("key") == "ok" and lo == "permission":
         lab = "No Trading permission"
     age = int((now() - float(h.get("ts", 0))) // 60)
-    return lab + (f" &middot; margin in use {mu:.0%}" if isinstance(mu, (int, float)) else "") + f" &middot; {age} min ago"
+    av = h.get("available")
+    return (lab + (f" &middot; free funds ${av:,.0f}" if isinstance(av, (int, float)) else "")
+            + (f" &middot; margin in use {mu:.0%}" if isinstance(mu, (int, float)) else "") + f" &middot; {age} min ago")
 
 
 def envelope_ok(env):
